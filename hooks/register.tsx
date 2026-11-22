@@ -82,12 +82,14 @@ import {
   compactCommandFailed,
   emptyArm,
   experimentReport,
+  heldTask,
   isPaused,
   needsCompactCommand,
   newPhase,
   passThrough,
   phaseOutcome,
   planStep,
+  resumeHeld,
   reviewPrompt,
   withScope,
   REVIEW_PROMPT_HEAD,
@@ -114,7 +116,7 @@ import { agentEstimate, recordRun } from './eta'
 import { addReading } from './limits'
 import { type Meter, type Tone, type View, agentRow, agentsMeter, band, barCells, barChars, contextMeter, lifetimeLine, limitMeter, recommendations, savingsMeter, sessionSavings, taskLines, taskMeter, tierBars } from './present'
 import { CLAUDE_CODE_COMPACT_BUFFER, cacheAwareStep, compactionDone, compactionReset, compactionStep, emptyCacheAware, emptyCompaction, logSavings } from './savings'
-import { analyzePrompt, analyzeSubagent, answerDemands, assessFromTasks, decide, followUpRaises, isExecution, isFollowUp, isPlanPrompt, raisesTask, strongerAnalysis } from './policy'
+import { analyzePrompt, analyzeSubagent, answerDemands, assessFromTasks, decide, followUpRaises, isDetour, isExecution, isFollowUp, isPlanPrompt, raisesTask, strongerAnalysis } from './policy'
 import { type TtlEvidence, expectedPhaseRequests, resolveTtl, switchPays, ttlEvidence } from './economics'
 import { DEFAULT_PREFS, cacheTtlOf, describePrefsChange, nextMode, normalizePrefs, parseProjectConfig, prefsStamp, routingChanged, shortModel, stampValid, tierOfModel, tierRank } from './settings'
 import {
@@ -540,7 +542,14 @@ async function onTurnStart($: Engine, e: { text: string; turnId: string }): Prom
       // The same task goes on. A follow-up that asks for more (a wider change,
       // a riskier one) raises it; nothing a follow-up says lowers it.
       const prefs = await getPrefs($)
-      const current = rt.phase.analysis
+      // A question had interrupted a task: carrying on (or a background task
+      // reporting back) means that task, not the question.
+      if (rt.phase.held) {
+        const id = rt.phase.id
+        pendingText.delete(id)
+        await patchRuntime($, r => (r.phase?.id === id ? { ...r, phase: resumeHeld(r.phase, prefs.mode) } : r))
+      }
+      const current = (await read($, runtimeAtom)).phase?.analysis ?? null
       let next = current
       if (next && e.text.trim().length > 0 && followUpRaises(next, e.text, asked, prefs.mode)) next = strongerAnalysis(next, asked, prefs.mode)
       // "Yes", "do it", "let's start working the plan": the work is what the
@@ -549,9 +558,9 @@ async function onTurnStart($: Engine, e: { text: string; turnId: string }): Prom
       // task runs at what it demands.
       const proposed = rt.lastAnswer ?? null
       if (next && proposed && isExecution(e.text) && raisesTask(next, proposed, prefs.mode)) next = strongerAnalysis(next, proposed, prefs.mode)
-      if (next !== current) {
+      if (next && next !== current) {
         const raised = next
-        await patchRuntime($, r => (r.phase ? { ...r, phase: { ...r.phase, analysis: raised, decision: null }, lastAnswer: null } : r))
+        await patchRuntime($, r => (r.phase ? { ...r, phase: { ...r.phase, analysis: raised, promptRisk: raised.risk, decision: null }, lastAnswer: null } : r))
       } else if (proposed) {
         await patchRuntime($, r => ({ ...r, lastAnswer: null }))
       }
@@ -560,7 +569,12 @@ async function onTurnStart($: Engine, e: { text: string; turnId: string }): Prom
   }
   const now = await $.clock.now()
   const ordinal = rt.phase ? rt.phase.ordinal + 1 : 0
-  const phase = { ...newPhase(e.turnId, now, digest(e.text), analyzePrompt(e.text), rt.phase ? rt.lastPromptTokens : 0, ordinal), planPrompt: isPlanPrompt(e.text) }
+  const asked = analyzePrompt(e.text)
+  const phase = {
+    ...newPhase(e.turnId, now, digest(e.text), asked, rt.phase ? rt.lastPromptTokens : 0, ordinal),
+    planPrompt: isPlanPrompt(e.text),
+    held: isDetour(asked) ? heldTask(rt.phase) : null,
+  }
   if (rt.lastAnswer) await patchRuntime($, r => ({ ...r, lastAnswer: null }))
   if (rt.phase) await closePhase($, rt)
   pendingText.clear()

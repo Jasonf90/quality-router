@@ -32,7 +32,7 @@ Claude Code requires every use of `$` to stay in the hooks module itself: `claud
 | Event | What the router does |
 |---|---|
 | `session.start` | Registers `/quality-router`, loads preferences from `$.store` (undoing an older copy's overwrite, below), restores this session's ledger and limit readings, reads `<project>/.claude/quality-router.json` |
-| `turn.start` | Takes up settings changed elsewhere, after checking their stamp. A new prompt starts a **phase**: the rules analyse it and the text is kept in memory for a possible classifier call. Follow-ups such as "yes" or "go ahead", and questions about work under way ("tests still running?"), continue the current phase; one that sets the last answer's proposal going is raised to what that proposal demands, and a status question is never below what it would be as new work. |
+| `turn.start` | Takes up settings changed elsewhere, after checking their stamp. A new prompt starts a **phase**: the rules analyse it and the text is kept in memory for a possible classifier call. Follow-ups such as "yes" or "go ahead", and questions about work under way ("tests still running?"), continue the current phase; one that sets the last answer's proposal going is raised to what that proposal demands, and a status question is never below what it would be as new work. A plain question starts its own phase but sets the interrupted task aside (`phase.held`: analysis, floors, escalations); the next follow-up or background report resumes it, dropping the question's verdict (`core.resumeHeld`). |
 | `turn.step` | For every model request (main loop and subagents): decide once per phase (and per epoch), then rewrite `model`/`effort` on the way down when ON. Records the API-reported usage. If a routed request returns nothing at all, it is re-sent unchanged. |
 | `agent.spawn` | Picks a built-in subagent's model when it starts. Explicit models, forks, teammates, workflow agents and plugin-defined agents are left alone. |
 | `tool.call` | After the tool runs: edits move the code state, checks are recorded against it, failures feed escalation, sensitive edits and destructive commands raise risk. Results pass through untouched. |
@@ -127,7 +127,7 @@ An escalation changes the next request's model. Nothing is replayed or re-run.
 ## Known limitations
 
 - **Live API acceptance of routed models is unverified here.** The headless smoke test couldn't refresh OAuth from the sandbox. Verify with the dry-run → ON steps in [EVALUATION.md](EVALUATION.md) and check the pane's *observed* model.
-- **Phase detection is heuristic.** A short reply that points at the work in hand ("ok implement it", "still failing", "how is the audit going?") continues the task; a reply that names a file or brings its own high risk starts a new one. A genuinely new short task phrased like a follow-up stays on the current task's tier (a cost, never a quality loss).
+- **Phase detection is heuristic.** A short reply that points at the work in hand ("ok implement it", "still failing", "how is the audit going?") continues the task; a reply that names a file or brings its own high risk starts a new one. A genuinely new short task phrased like a follow-up stays on the current task's tier (a cost, never a quality loss). Likewise a reply to a question resumes the task the question interrupted, even when that task was already finished (a cost, never a quality loss).
 - **A proposal is read from the answer's words.** Only the opening 1,500 and closing 2,500 characters are read, with the same rules as a prompt. A risk mentioned only in the middle of a long answer is not seen; one mentioned in passing at the end raises the reply that follows (a cost, never a quality loss).
 - **The settings guard undoes changes made in an older session on purpose too.** It cannot tell a deliberate press in an older copy's band from a stale save, so it restores and says so; make the change again in a current session.
 - **The cache-aware savings estimate is a model.** It holds output tokens equal across paths and approximates the conversation's growth at a model switch (another model can encode the same history in fewer tokens). On the audited sessions two independent versions of it differed by $7–13 on a $220 session; both agreed on the direction.
@@ -153,14 +153,14 @@ An escalation changes the next request's model. Nothing is replayed or re-run.
 
 ## Test coverage
 
-`claude plugin test` runs 256 tests in 14 files (integration tests have a 30 s limit so they stay reliable on a busy machine) against the 2.1.293 engine's test kit.
+`claude plugin test` runs 266 tests in 14 files (integration tests have a 30 s limit so they stay reliable on a busy machine) against the 2.1.293 engine's test kit.
 
 | Area | Unit (pure) | Mock integration (native kit) | Live |
 |---|---|---|---|
 | Tiers: mechanical, scoped, architecture, security, low confidence | ✓ | ✓ (cheap/middle/strong sent) | rewrite of the outgoing request observed; API answer not observed |
 | Floor, manual override, held downgrade, effort validation, unavailable model | ✓ | ✓ | — |
 | Classifier: timeout, malformed, injection, no-recursion, cache, OFF/DRY RUN, pending disable | ✓ | ✓ | — |
-| Escalation: TDD red, repeated repairs, environment, cancellations, bound, risk edits, no replay | ✓ | ✓ | — |
+| Escalation: TDD red, repeated repairs, environment, cancellations, bound, risk edits, no replay; a task set aside by a question | ✓ | ✓ | — |
 | State and UI: button = command, persistence, indicators, toggle mid-request, re-enable, manual pause, concurrent subagents, band coexistence, pane | — | ✓ (terminal + desktop surfaces) | the command and persistence ran live (headless) |
 | Accounting: unknown ≠ 0, dedupe, cache categories, long prompts, interrupted, classifier overhead, reload, `/clear` | ✓ | ✓ | unknown-usage path observed live (auth failure) |
 | Savings: estimate, negative, missing price, no baseline, failed validation | ✓ | — | — |

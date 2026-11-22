@@ -24,7 +24,7 @@ type Rule = { re: RegExp; signal: string }
 const HIGH_RISK: Rule[] = [
   { re: /\b(auth(entication|orization|orize|n|z)?|log ?ins?|sign ?ins?|sign ?ups?|oauth\d?|openid|sso|jwt|(session|refresh|access|bearer|id) tokens?)\b/, signal: 'authentication' },
   { re: /\b(passwords?|passcodes?|keychain|keystore|secure ?enclave|encrypt(ion|ed|ing)?|decrypt\w*|cryptograph\w*|secrets?|credentials?|api[ -]?keys?|private keys?|certificate pinning|ssl pinning|cert pinning)\b/, signal: 'secrets or crypto' },
-  { re: /\b(payments?|billing|checkout|in[- ]app purchases?|iap|storekit|revenuecat|stripe|braintree|apple pay|google pay|refunds?|invoices?|subscription (purchase|billing|flow|renewal)s?|paywalls?)\b/, signal: 'payments' },
+  { re: /\b(payments?|billing|checkout|in[- ]app purchases?|iap|storekit|revenuecat|stripe|braintree|apple pay|google pay|refunds?|invoices?|subscription (purchase|billing|flow|renewal)s?|paywalls?|(free|\d+[- ]day) trials?|introductory offers?)\b/, signal: 'payments' },
   { re: /\b(privacy|gdpr|ccpa|hipaa|coppa|pii|personal data|delete (the |my |a |user |their )?accounts?|account deletion|tracking consent|app tracking transparency)\b/, signal: 'privacy' },
   { re: /\b(access control|acls?|firestore rules|security rules|row[- ]level security|rls|roles? and permissions|permission checks?|authorization rules)\b/, signal: 'access control' },
   { re: /\b(migrations?|migrate (the )?(database|db|schema|data|store)|schema changes?|drop (table|column|database)|truncate|backfill|data loss|wipe|destructive|irreversible|core data model version|realm schema)\b/, signal: 'data migration' },
@@ -33,7 +33,9 @@ const HIGH_RISK: Rule[] = [
   { re: /\b(biometric\w*|face ?id|touch ?id|healthkit|health data|medical records?|background location|location tracking)\b/, signal: 'sensitive data' },
   // What reaches testers and the App Store: a submission, the build attached to
   // a version, the notes testers read, a request to App Review.
-  { re: /\b(submit\w* (it |this |the app |the build |the update |build \d+ |\d+ )?(for|to) (app store |apple |google play |play store )?review|app store connect|testflight|(release|publish|ship|upload)\w* (it |the app |the build |the update |a build |build \d+ )?(to|on) (the )?(app store|play store|testflight|production)|phased release|then submit|build and upload( build)? \d+|upload\w* (the |a )?(new )?build|push\w* (the |a )?(new |updated |latest )?build( \d+)?(?! (scripts?|settings?|config\w*|phases?|folders?|director\w*|files?|system|numbers?|tool\w*|steps?|logs?|output|cache|errors?|times?)\b)|submit\w* (version |v)?\d+\.\d+(\.\d+)?|(add|attach|select|swap|replace)\w* (the |a )?(new|updated|latest|correct|right) build(?! (scripts?|settings?|config\w*|phases?|folders?|director\w*|files?|system|numbers?|tool\w*|steps?|logs?|output|cache|errors?|times?)\b)|what to test (notes?|field|text|section)|expedited (app )?review|(submit\w*|request\w*|file|send) (an? |the )?(app )?status review|status update from apple)\b/, signal: 'store release' },
+  { re: /\b(submit\w* (it |this |the app |the build |the update |build \d+ |\d+ )?(for|to) (app store |apple |google play |play store )?review|app store connect|testflight|(release|publish|ship|upload)\w* (it |the app |the build |the update |a build |build \d+ )?(to|on) (the )?(app store|play store|testflight|production)|phased release|then submit|build and upload( build)? \d+|upload\w* (the |a |another )?(new )?build|upload\w* (the |a |another )?(new |updated |latest )?(mac|macos|ios|ipad|watch) build|push\w* (the |a |another )?(new |updated |latest )?build( \d+)?(?! (scripts?|settings?|config\w*|phases?|folders?|director\w*|files?|system|numbers?|tool\w*|steps?|logs?|output|cache|errors?|times?)\b)|submit\w* (version |v)?\d+\.\d+(\.\d+)?|submit\w* (the |a |this |another )?(new |updated |latest )?build(?! (scripts?|settings?|config\w*|phases?|folders?|director\w*|files?|system|numbers?|tool\w*|steps?|logs?|output|cache|errors?|times?)\b)|(add|attach|select|swap)\w* build \d+|(\d+\.\d+(\.\d+)?|(the|latest|new) (version|build|release|app))( ready| prepared| set up)? for submission|submission (for|to) (app )?review|click distribute|reject(ed|ion)\b.{0,30}\b(from|by) (apple|app review)|(apple|app review) reject\w*|(add|attach|select|swap|replace)\w* (the |a )?(new|updated|latest|correct|right) build(?! (scripts?|settings?|config\w*|phases?|folders?|director\w*|files?|system|numbers?|tool\w*|steps?|logs?|output|cache|errors?|times?)\b)|what to test (notes?|field|text|section)|expedited (app )?review|(submit\w*|request\w*|file|send) (an? |the )?(app )?status review|status update from apple)\b/, signal: 'store release' },
+  // Nothing but the order to submit: what goes out is whatever was prepared.
+  { re: /^\W*(please )?(go )?(get (it|this) submitted|submit( (it|this|now|for me|please))*)\W*$/, signal: 'store release' },
   // A sync bug reaches every device a person owns, and a CloudKit schema
   // deployed to production cannot be taken back.
   { re: /\b(icloud (sync\w*|kit|key[- ]?value( store)?|containers?|backups?)|cloudkit|ck(record|share|container|database|syncengine|subscription)s?|nspersistentcloudkitcontainer|nsubiquitouskeyvaluestore|(cross|multi)[- ]device (sync\w*|continuity|data|state)|sync\w* (across|between|to|with) (the |all |other |your |my |their |our |every )*(devices|platforms)|(data|device|cloud|two[- ]way|bidirectional|offline) sync\w*|sync conflicts?|conflict resolution|production schema|deploy\w* (the )?(cloudkit |production )?schema|schema deploy\w*)\b/, signal: 'data sync' },
@@ -47,7 +49,9 @@ const ARCHITECTURE: Rule[] = [
   { re: /\b(architect\w*|re-?architect\w*|redesign\w*|system design|data model(ing|s)?|schema design|state management|navigation (architecture|structure)|module boundaries|modulari[sz]\w*|monorepo|overhaul|re-?platform\w*|offline[- ]first|sync engine|caching strategy|scalab\w*|trade-?offs?|tech(nical)? design|design (doc|document|proposal))\b/, signal: 'architecture' },
   { re: /\b(which (approach|library|framework|pattern)|how should (we|i) (structure|design|architect|organi[sz]e|approach))\b/, signal: 'design decision' },
   { re: /\b(rewrite (the|our|this|my) (app|codebase|module|layer|backend|networking|data layer))\b/, signal: 'rewrite' },
-  { re: /\b(make|create|write|draft|build|prepare|come up with|put together|outline) (me |us )?(a |an |the )?(detailed |full |complete |thorough |step[- ]by[- ]step |comprehensive |master |new )?(plan|roadmap|strategy|proposal|spec|specification)\b|\bplan (to|for|how|out)\b|\b(market|competitor|competitive|user|ux) research\b|\b(product|marketing|growth|monetization|pricing|aso|launch) strategy\b|\baudit (this|the|my|our) (app|codebase|project)\b/, signal: 'planning' },
+  { re: /\b(make|create|write|draft|build|prepare|come up with|put together|outline) (me |us )?(a |an |the )?(detailed |full |complete |thorough |step[- ]by[- ]step |comprehensive |master |new )?(plan|roadmap|strategy|proposal|spec|specification)\b|\bplan (to|for|how|out)\b|\b(market|competitor|competitive|user|ux) research\b|\b(product|marketing|growth|monetization|pricing|aso|launch) strategy\b|\baudit (this|the|my|our) (app|codebase|project)\b|\b(app|product|features?|function\w*) ((and|&) \w+ )?audit\b/, signal: 'planning' },
+  // Work laid out in a document the prompt only names: its words say nothing about how hard it is.
+  { re: /\b(follow|execute|implement|carry out|work (through|from)|start( on| with)?|continue with|build( from)?) (the |this |that |my |our )?\S*(brief|plan|spec|roadmap|prd)[\w-]*\.(md|txt|pdf|docx?)\b/, signal: 'planned work' },
   { re: /\bmigrat\w* (from|to) (swiftui|uikit|jetpack compose|compose|react native|flutter|expo|kotlin|swift ?6?|typescript|redux|mobx|zustand|riverpod|bloc|combine|async\/await|coroutines)\b/, signal: 'framework migration' },
 ]
 
@@ -59,7 +63,7 @@ const DIAGNOSIS: Rule[] = [
   { re: /\bstill (doesn'?t|does not|isn'?t|is not|not|won'?t|can'?t|fails?|failing|broken|crash\w*|happen\w*|wrong|the same)\b|\bnot fixed\b|\b(same|this) (bug|issue|problem|error|crash) (again|is back|keeps)\b|\bkeeps (happening|crashing|failing|breaking)\b/, signal: 'recurring failure' },
 ]
 
-const BROAD = /\b(entire|whole) (app|codebase|project|repo)\b|\bacross (the |all |every )?(app|codebase|project|repo|modules|screens|files|platforms)\b|\bevery (screen|file|module|view|component|endpoint)\b|\bproject-?wide\b|\bthroughout (the )?(app|codebase|project)\b|\ball (the )?(screens|files|modules|views|components)\b/
+const BROAD = /\b(entire|whole) (app|codebase|project|repo)\b|\bacross (the |all |every )?(app|codebase|project|repo|modules|screens|files|platforms)\b|\bevery (screen|file|module|view|component|endpoint)\b|\bproject-?wide\b|\bthroughout (the )?(app|codebase|project)\b|\ball (the )?(screens|files|modules|views|components)\b|\bmake sure (that )?(the |this |my |our )?(whole |entire )?app (is|looks|feels)\b/
 const FILE_REF = /\b[\w/.-]+\.(swift|kt|kts|java|ts|tsx|js|jsx|dart|m|mm|h|gradle|xml|plist|json|ya?ml|xib|storyboard|xcconfig|podspec)\b/g
 
 const CONSEQUENTIAL_REVIEW = /\b(review|audit)\b[^.]*\b(pr|pull request|before (release|merge|ship\w*|launch)|architecture|security|release)\b|\b(security|architecture|release) (review|audit)\b/
@@ -125,18 +129,39 @@ const REFERS_BACK = /^(ok(ay)?|yes|yep|yeah|sure|great|perfect|thanks|looks good
 /**
  * A question about work already under way: "tests still running?", "is the
  * archive done yet", "build 22 finished?", "how is the audit going?", "how
- * many are left?". It asks after the task in hand rather than starting one.
+ * many are left?", "still going?", "how much longer?". It asks after the task in
+ * hand rather than starting one.
  * The bare forms count only as a question ("?", "is…", "…yet"), so "keep it
  * running" or "get the release ready" stay new work.
  */
-const STATUS_ASKED = /^(is |are )?(([\w.'-]+ ){0,2}[\w.'-]+ )?(still )?((running|building|uploading|processing|in progress)|(almost |nearly |all )?(done|finished|ready|complete|loaded|load|uploaded|processed))( yet)?$/
-const STATUS_HOW = /^(almost|nearly) (done|finished|there)\b|^how('s| is| are) (([\w.'-]+ ){0,2}[\w.'-]+ )(going|coming along|progressing)$|^how far (along )?(is|are|has|have)\b|^how (much|many) .{0,40}\b(left|remaining|to go)$|^any (updates?|progress|news)$/
+const STATUS_ASKED = /^(is |are )?(([\w.'-]+ ){0,2}[\w.'-]+ )?(still )?((running|building|uploading|processing|in progress)|(almost |nearly |all )?(done|finished|ready|complete|loaded|load|uploaded|processed))( yet)?( now| right now)?,?( right)?$/
+const STATUS_STILL = /^(is |are )?(([\w.'-]+ ){0,2}[\w.'-]+ )?still (going|working|on it|at it)( on .{1,40})?( now| right now)?,?( right)?$|^(are|is) (we|you|claude) working on .{1,40}$/
+const STATUS_HOW = /^(almost|nearly) (done|finished|there)\b|^how('s| is| are) (([\w.'-]+ ){0,2}[\w.'-]+ )(going|coming along|progressing)$|^how far (along )?(is|are|has|have)\b|^how (much|many) .{0,40}\b(left|remaining|to go)( (of|in|on|for|until|before) .{1,40})?$|^how much (longer|more time)( (until|till|before|for|on|is) .{1,60})?$|^any (updates?|progress|news)$/
 
 export function isStatusCheck(text: string): boolean {
   const t = plain(text.trim())
   const s = t.replace(/[?.!\s]+$/, '')
   if (STATUS_HOW.test(s)) return true
+  if (STATUS_STILL.test(s)) return /\?\s*$/.test(t) || /^(is|are|still)\b/.test(s)
   return STATUS_ASKED.test(s) && (/\?\s*$/.test(t) || /^(is|are)\b/.test(s) || /\byet$/.test(s))
+}
+
+/**
+ * A plain question or look-up put in the middle of other work. It is judged
+ * on its own, but the task it interrupts is kept (`HeldTask`): a reply or a
+ * background task that carries on afterwards goes back to that task, not to
+ * the question's few words.
+ */
+export function isDetour(a: Analysis): boolean {
+  return a.readOnly && a.risk !== 'high' && (a.category === 'question' || a.category === 'extraction' || a.category === 'summarize')
+}
+
+/** The task a follow-up carries on when a question had interrupted it: the more demanding of the two. */
+export function resumeTask(detour: Analysis, held: Analysis, mode: RouterMode): Analysis {
+  const riskRank = (r: Risk) => (r === 'high' ? 2 : r === 'medium' ? 1 : 0)
+  // By tier, not raisesTask: a held task the rules cannot read ran on the stronger tier for that, and still does.
+  const more = tierRank(applyMode(held, mode).tier) > tierRank(applyMode(detour, mode).tier) || riskRank(held.risk) > riskRank(detour.risk)
+  return more ? strongerAnalysis(detour, held, mode) : detour
 }
 
 /**
@@ -229,7 +254,7 @@ export function answerDemands(answer: string): Analysis | null {
   if (text.trim().length === 0) return null
   const a = analyzePrompt(text)
   // Design work, not the word "plan": answers lay out plans all the time.
-  const design = hits(ARCHITECTURE, plain(text)).filter(s => s !== 'planning')
+  const design = hits(ARCHITECTURE, plain(text)).filter(s => s !== 'planning' && s !== 'planned work')
   if (a.risk !== 'high' && design.length === 0) return null
   return {
     ...a,

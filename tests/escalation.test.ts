@@ -19,6 +19,7 @@ import {
   scopeFloor,
   verdict,
 } from '../hooks/escalation'
+import { heldTask, newPhase, resumeHeld } from '../hooks/core'
 import { analyzePrompt, decide } from '../hooks/policy'
 import { DEFAULT_PREFS } from '../hooks/settings'
 import { bash, cmd, edit, install, start, step, tool, turn, SLOW } from './harness'
@@ -322,6 +323,31 @@ describe('follow-ups and task lists keep the risk (mock integration)', () => {
     expect(w.sent[2]?.model).toBe('claude-opus-5-5')
   })
 
+  test('a question in the middle of work does not become the work: carrying on gets the task back', SLOW, async ($, on) => {
+    const w = install(on)
+    await start($)
+    await cmd($, 'on')
+    await turn($, 'Make a detailed plan to audit every screen and fix what is broken', 't1')
+    expect(w.sent[0]?.model).toBe('claude-opus-5-5')
+    await turn($, 'Why is the background mode needed?', 't2')
+    // A second question does not replace what the first one set aside.
+    await turn($, 'what does the share sheet do', 't3')
+    await turn($, 'continue', 't4')
+    expect(w.sent[3]?.model).toBe('claude-opus-5-5')
+    expect(await cmd($, 'status')).not.toContain('proposed middle')
+  })
+
+  test('so does a background task reporting back after it', SLOW, async ($, on) => {
+    const w = install(on)
+    await start($)
+    await cmd($, 'on')
+    await turn($, 'Make a detailed plan to audit every screen and fix what is broken', 't1')
+    await turn($, 'Why is the background mode needed?', 't2')
+    await turn($, '<task-notification>sweep finished</task-notification>', 't3')
+    expect(w.sent[2]?.model).toBe('claude-opus-5-5')
+    expect(await cmd($, 'status')).not.toContain('proposed middle')
+  })
+
   test('a status question the rules cannot read still gets what it would as new work', SLOW, async ($, on) => {
     const w = install(on)
     await start($)
@@ -346,6 +372,21 @@ describe('follow-ups and task lists keep the risk (mock integration)', () => {
     await $.turn.complete({ answer: 'stuck', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
     await turn($, 'the test still fails, try a different approach', 't2')
     expect(w.sent[1]?.model).toBe('claude-opus-5-5')
+  })
+
+  test('so does a task raised by what the last answer proposed', SLOW, async ($, on) => {
+    const w = install(on)
+    await start($)
+    await cmd($, 'on')
+    await $.turn.start({ text: 'phase four, the watch part', turnId: 't1' })
+    await step($, { turnId: 't1', index: 0 })
+    await $.turn.complete({ answer: 'Next: the StoreKit part, then the watch.', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' } as never)
+    await $.turn.start({ text: 'yes', turnId: 't2' })
+    await step($, { turnId: 't2', index: 0 })
+    await tool($, w, 'TodoWrite', { todos: [{ content: 'Add the purchase row', status: 'in_progress', activeForm: 'Adding' }, { content: 'Write unit tests for the row', status: 'pending', activeForm: 'Writing' }] })
+    await step($, { turnId: 't2', index: 1 })
+    expect(w.sent[2]?.model).toBe('claude-opus-5-5')
+    expect(await cmd($, 'status')).not.toContain('proposed middle')
   })
 
   test('a high-risk prompt keeps its risk when its task list looks routine', SLOW, async ($, on) => {
@@ -419,5 +460,30 @@ describe('checks the router cannot see the end of (mock integration)', () => {
     }
     await step($, { turnId: 't1', index: 1 })
     expect(w.sent[1]?.model).toBe('claude-opus-5-5')
+  })
+})
+
+describe('the task a question set aside', () => {
+  const held = { ...newPhase('t1', 0, 'd', analyzePrompt('Add a dark mode toggle to settings')), riskTouched: ['edited App/Auth/TokenStore.swift'], escalations: 1, escalationReasons: ['checks failed'] }
+
+  test('keeps its floors and escalations, and comes back once', () => {
+    const question = { ...newPhase('t2', 0, 'd', analyzePrompt('what does the share sheet do')), held: heldTask(held) }
+    const back = resumeHeld(question, 'quality-first')
+    expect(scopeFloor(back)).toBe('strong')
+    expect(back.escalations).toBe(1)
+    expect(back.held).toBe(null)
+    expect(resumeHeld(back, 'quality-first')).toBe(back)
+  })
+
+  test('its risk is not lowered by a routine task list afterwards', () => {
+    const risky = newPhase('t1', 0, 'd', analyzePrompt('finish the oauth part'))
+    const back = resumeHeld({ ...newPhase('t2', 0, 'd', analyzePrompt('what does the share sheet do')), held: heldTask(risky) }, 'quality-first')
+    expect(back.promptRisk).toBe('high')
+  })
+
+  test('a second question keeps the first one\'s; with no task before it there is nothing to hold', () => {
+    const first = { ...newPhase('t2', 0, 'd', analyzePrompt('what does the share sheet do')), held: heldTask(held) }
+    expect(heldTask(first)).toBe(first.held)
+    expect(heldTask(null)).toBe(null)
   })
 })

@@ -2,7 +2,7 @@ import { describe, expect, test } from 'claude-code/testing'
 
 import type { Prefs } from '../types'
 import { EMPTY_RUNTIME, planStep } from '../hooks/core'
-import { analyzePrompt, analyzeSubagent, answerDemands, applyMode, decide, followUpRaises, isContinuation, isExecution, isFollowUp, raisesTask } from '../hooks/policy'
+import { analyzePrompt, analyzeSubagent, answerDemands, applyMode, decide, followUpRaises, isContinuation, isDetour, isExecution, isFollowUp, raisesTask, resumeTask } from '../hooks/policy'
 import { DEFAULT_PREFS, normalizePrefs } from '../hooks/settings'
 
 const prefs = (over: Partial<Prefs> = {}): Prefs => ({ ...DEFAULT_PREFS, ...over })
@@ -337,5 +337,70 @@ describe('learned from the sessions of Oct 18-23 (paraphrased)', () => {
     const a = analyzePrompt('only the basic tracker stays free; move every other feature behind the paywall')
     expect(a.risk).toBe('high')
     expect(a.signals).toContain('payments')
+  })
+})
+
+describe('learned from the sessions of Oct 24-Nov 22 (paraphrased)', () => {
+  const follow = (t: string) => isFollowUp(t, analyzePrompt(t))
+
+  test('more ways to ask after the work under way', () => {
+    for (const t of [
+      'still going?',
+      'are we still working?',
+      'are we still working on the import?',
+      'are we working on 3.2 right now?',
+      'something is running right?',
+      'How much longer',
+      'how much longer until 3.2 is complete?',
+      'how much is left of 3.2?',
+    ])
+      expect(`${t}: ${follow(t)}`).toBe(`${t}: true`)
+    for (const t of ['How long should a session token last?', 'how much does the yearly plan cost', 'What is still missing from the export screen?', 'how many screens use the old theme?', 'keep the timer still going in the background', 'how much longer until the build is in TestFlight?'])
+      expect(`${t}: ${follow(t)}`).toBe(`${t}: false`)
+  })
+
+  test('a plain question is a detour: carrying on afterwards goes back to the task it interrupted', () => {
+    for (const t of ['Why is the background mode needed?', 'show me the simulator with the widget', 'what does the share sheet do'])
+      expect(`${t}: ${isDetour(analyzePrompt(t))}`).toBe(`${t}: true`)
+    for (const t of ['Add a dark mode toggle to settings', 'which token does the login flow store?', 'review the onboarding copy', 'still going?, also fix the export'])
+      expect(`${t}: ${isDetour(analyzePrompt(t))}`).toBe(`${t}: false`)
+    const question = analyzePrompt('Why is the background mode needed?')
+    const tier = (a: ReturnType<typeof analyzePrompt>) => applyMode(a, 'quality-first').tier
+    expect(tier(question)).toBe('middle')
+    expect(tier(resumeTask(question, analyzePrompt('Make a detailed plan to audit every screen'), 'quality-first'))).toBe('strong')
+    // One the rules could not read ran on the strongest tier, and still does.
+    expect(tier(resumeTask(question, analyzePrompt('phase four, the watch part'), 'quality-first'))).toBe('strong')
+    // Never lower than the question itself.
+    expect(resumeTask(question, analyzePrompt('fix the typo in the footer'), 'quality-first')).toBe(question)
+  })
+
+  test('work laid out in a plan document, and an audit of features, are strongest-tier work', () => {
+    for (const t of ['Follow Docs/Plans/step-4-brief.md', 'implement docs/export_spec.md', 'Do a function and feature audit, then improve what it finds', 'Make sure the app is stable and add the missing empty states'])
+      expect(`${t}: ${route(t).tier}`).toBe(`${t}: strong`)
+    expect(analyzePrompt('Follow Docs/Plans/step-4-brief.md').signals).toContain('planned work')
+    expect(analyzePrompt('Fix the typo in docs/plan.md').signals).not.toContain('planned work')
+    expect(analyzePrompt('Update the readme with the new plan').signals).not.toContain('planned work')
+    expect(answerDemands('Next I will follow docs/step-5-plan.md and tidy the copy.')).toBe(null)
+  })
+
+  test('more store steps, a rejection and trials are high risk', () => {
+    for (const t of [
+      'Submit',
+      'submit it',
+      'Get it submitted',
+      'upload the mac build too',
+      'archive and push another build for ios',
+      'attach build 31 to 1.4',
+      'signed in, click Distribute',
+      'set up 1.4 for submission',
+      'update the screenshots and submit build and keywords',
+      'Fix the item rejected by Apple',
+    ])
+      expect(`${t}: ${analyzePrompt(t).signals.includes('store release')}`).toBe(`${t}: true`)
+    for (const t of ['submit the form when the field loses focus', 'disable the submit button', 'add a build step 4', 'handle the rejected promise', 'the form is ready for review', 'submit the build logs to the tracker', 'build a form for submission'])
+      expect(`${t}: ${analyzePrompt(t).signals.includes('store release')}`).toBe(`${t}: false`)
+    for (const t of ['only start the 7 day trial with a subscription', 'who gets the free trial?'])
+      expect(`${t}: ${analyzePrompt(t).signals.includes('payments')}`).toBe(`${t}: true`)
+    expect(analyzePrompt('do a trial run of the script').risk).toBe('low')
   })
 })

@@ -27,7 +27,7 @@ import type {
 } from '../types'
 import { zeroTokens } from './accounting'
 import { checkStatus, scopeFloor, verdict } from './escalation'
-import { decide } from './policy'
+import { decide, resumeTask } from './policy'
 import { compareExperiment } from './savings'
 import { tierOfModel } from './settings'
 
@@ -285,6 +285,38 @@ export function newPhase(id: string, now: number, promptDigest: string, analysis
     planPrompt: false,
     tasksDigest: null,
     promptRisk: analysis?.risk ?? 'low',
+  }
+}
+
+/**
+ * What a question arriving now sets aside: the task under way, or the one an
+ * earlier question already had (a second question does not replace it).
+ */
+export function heldTask(phase: Phase | null): Phase['held'] {
+  if (!phase?.analysis) return null
+  if (phase.held) return phase.held
+  return { analysis: phase.analysis, riskTouched: phase.riskTouched, escalations: phase.escalations, escalationReasons: phase.escalationReasons }
+}
+
+/** The phase once a reply carries on the task a question interrupted: its judgement, floors and escalations are back. */
+export function resumeHeld(phase: Phase, mode: RouterMode): Phase {
+  const { held, analysis } = phase
+  if (!held || !analysis) return phase
+  const longer = held.escalations > phase.escalations
+  const resumed = resumeTask(analysis, held.analysis, mode)
+  return {
+    ...phase,
+    analysis: resumed,
+    // A routine-looking task list may not lower what the task carried.
+    promptRisk: resumed.risk,
+    riskTouched: [...new Set([...held.riskTouched, ...phase.riskTouched])],
+    escalations: longer ? held.escalations : phase.escalations,
+    escalationReasons: longer ? held.escalationReasons : phase.escalationReasons,
+    held: null,
+    // A verdict on the question says nothing about the work.
+    verdict: null,
+    classified: 'skipped',
+    decision: null,
   }
 }
 

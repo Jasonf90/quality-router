@@ -204,6 +204,16 @@ export type Phase = ScopeRoute & {
   tasksDigest: string | null
   /** The risk the prompt itself carried: a task list never lowers it. */
   promptRisk?: Risk
+  /** The task a plain question interrupted: a reply that carries on gets it back. */
+  held?: HeldTask | null
+}
+
+/** What a question set aside: the interrupted task's judgement and what its work had shown. */
+export type HeldTask = {
+  analysis: Analysis
+  riskTouched: string[]
+  escalations: number
+  escalationReasons: string[]
 }
 
 export type AgentRoute = ScopeRoute & {
