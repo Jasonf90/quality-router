@@ -45,6 +45,7 @@ import type {
   Runtime,
   SavingsEntry,
   Tokens,
+  Validation,
 } from '../types'
 import { addRequest, addTokens, emptyLedger, fromUsage, promptTokens, restoreLedger } from './accounting'
 import {
@@ -64,7 +65,7 @@ import {
   taskList,
 } from './activity'
 import { CLASSIFIER_SYSTEM, buildClassifierPrompt, digest, parseVerdict, shouldClassify } from './classifier'
-import { autoCompactDue, smartCompactDue, watchReport } from './advisor'
+import { autoCompactDue, boundarySize, smartCompactDue, watchReport } from './advisor'
 import { type Action, HELP, parseCommand } from './commands'
 import {
   EMPTY_HISTORY,
@@ -75,6 +76,7 @@ import {
   PANE,
   STATE_NOTE,
   STORE,
+  type StartedTurn,
   type StepPlan,
   checkOutcome,
   codeVersions,
@@ -91,6 +93,8 @@ import {
   planStep,
   resumeHeld,
   reviewPrompt,
+  settleTurns,
+  sizeAfter,
   withScope,
   REVIEW_PROMPT_HEAD,
 } from './core'
@@ -115,8 +119,8 @@ import {
 import { agentEstimate, recordRun } from './eta'
 import { addReading } from './limits'
 import { type Meter, type Tone, type View, agentRow, agentsMeter, band, barCells, barChars, contextMeter, lifetimeLine, limitMeter, recommendations, savingsMeter, sessionSavings, taskLines, taskMeter, tierBars } from './present'
-import { CLAUDE_CODE_COMPACT_BUFFER, cacheAwareStep, compactionDone, compactionReset, compactionStep, emptyCacheAware, emptyCompaction, logSavings } from './savings'
-import { analyzePrompt, analyzeSubagent, answerDemands, assessFromTasks, decide, followUpRaises, isDetour, isExecution, isFollowUp, isPlanPrompt, raisesTask, strongerAnalysis } from './policy'
+import { CLAUDE_CODE_COMPACT_BUFFER, cacheAwareStep, compactionDone, compactionReset, compactionSized, compactionStep, emptyCacheAware, emptyCompaction, logSavings } from './savings'
+import { analyzePrompt, analyzeSubagent, answerDemands, assessFromTasks, decide, followUpRaises, isDetour, isExecution, isFollowUp, isPlanPrompt, peerMessage, raisesTask, strongerAnalysis } from './policy'
 import { type TtlEvidence, expectedPhaseRequests, resolveTtl, switchPays, ttlEvidence } from './economics'
 import { DEFAULT_PREFS, cacheTtlOf, describePrefsChange, nextMode, normalizePrefs, parseProjectConfig, prefsStamp, routingChanged, shortModel, stampValid, tierOfModel, tierRank } from './settings'
 import {
@@ -156,6 +160,15 @@ const SAVINGS_LOG = 'savings-log'
  * classifier has read it or the phase ends. Never stored or logged.
  */
 const pendingText = new Map<string, string>()
+
+/** What the main task's state was when a turn started, to put back if that turn was not the main loop's (core.settleTurns). In memory only. */
+type TaskState = {
+  runtime: Pick<Runtime, 'phase' | 'lastAnswer' | 'turnCommitted' | 'reviewSuggested' | 'reviewsRequested'>
+  validation: Validation
+  text: string | undefined
+}
+let startedTurns: StartedTurn<TaskState>[] = []
+let mainTurn: string | null = null
 
 /** Per main turn, the usage its requests reported, checked against the turn's own total. */
 const turnTotals = new Map<string, Tokens>()
@@ -507,7 +520,10 @@ async function onModelSwitch($: Engine, e: { to_model: string; source: string })
 /** Reads the project file and stored history into this session's state, once (again after /clear resets the state). */
 async function ensureLoaded($: Engine): Promise<void> {
   if ((await read($, runtimeAtom)).loaded) return
-  await patchRuntime($, r => ({ ...r, loaded: true }))
+  startedTurns = []
+  mainTurn = null
+  const learned = Number(await $.store.get(AFTER_COMPACTION)) || null
+  await patchRuntime($, r => ({ ...r, loaded: true, afterCompaction: r.afterCompaction ?? learned }))
   await loadLimits($)
   await loadProject($)
   await loadSavingsLog($)
@@ -528,16 +544,43 @@ async function refreshPrefs($: Engine): Promise<void> {
   }
 }
 
+async function taskState($: Engine): Promise<TaskState> {
+  const { phase, lastAnswer, turnCommitted, reviewSuggested, reviewsRequested } = await read($, runtimeAtom)
+  return {
+    runtime: { phase, lastAnswer, turnCommitted, reviewSuggested, reviewsRequested },
+    validation: await read($, validationAtom),
+    text: phase ? pendingText.get(phase.id) : undefined,
+  }
+}
+
+/** Puts the main task back when a request shows that the turn which replaced or changed it was a subagent's. */
+async function settleTask($: Engine, e: { turnId: string; agentId?: string }): Promise<void> {
+  const settled = settleTurns(startedTurns, mainTurn, e)
+  startedTurns = settled.started
+  mainTurn = settled.mainTurn
+  const was = settled.undo
+  if (!was) return
+  const phase = was.runtime.phase
+  pendingText.clear()
+  if (phase && was.text !== undefined) pendingText.set(phase.id, was.text)
+  await patchRuntime($, r => ({ ...r, ...was.runtime }))
+  await update($, validationAtom, () => was.validation)
+  if (phase) await update($, historyAtom, h => ({ ...h, phases: h.phases.filter(p => p.phaseId !== phase.id) }))
+}
+
 async function onTurnStart($: Engine, e: { text: string; turnId: string }): Promise<void> {
   await refreshPrefs($)
   await ensureLedger($)
   await ensureLoaded($)
+  startedTurns = [...startedTurns, { turnId: e.turnId, before: await taskState($) }].slice(-20)
   await patchRuntime($, r => (r.turnCommitted ? { ...r, turnCommitted: false } : r))
   const current = sessionSavings(await view($, true))
   await patchActivity($, a => ({ ...a, savingsMark: current ? { kind: current.kind, usd: current.usd } : null }))
   const rt = await read($, runtimeAtom)
+  // Another session's message is judged by its own words, not by the note around them.
+  const words = peerMessage(e.text) ?? e.text
   if (rt.phase) {
-    const asked = analyzePrompt(e.text)
+    const asked = analyzePrompt(words)
     if (isFollowUp(e.text, asked)) {
       // The same task goes on. A follow-up that asks for more (a wider change,
       // a riskier one) raises it; nothing a follow-up says lowers it.
@@ -569,7 +612,7 @@ async function onTurnStart($: Engine, e: { text: string; turnId: string }): Prom
   }
   const now = await $.clock.now()
   const ordinal = rt.phase ? rt.phase.ordinal + 1 : 0
-  const asked = analyzePrompt(e.text)
+  const asked = analyzePrompt(words)
   const phase = {
     ...newPhase(e.turnId, now, digest(e.text), asked, rt.phase ? rt.lastPromptTokens : 0, ordinal),
     planPrompt: isPlanPrompt(e.text),
@@ -578,7 +621,7 @@ async function onTurnStart($: Engine, e: { text: string; turnId: string }): Prom
   if (rt.lastAnswer) await patchRuntime($, r => ({ ...r, lastAnswer: null }))
   if (rt.phase) await closePhase($, rt)
   pendingText.clear()
-  if (e.text.length > 0) pendingText.set(phase.id, e.text.slice(0, 4000))
+  if (e.text.length > 0) pendingText.set(phase.id, words.slice(0, 4000))
   const isReview = e.text.startsWith(REVIEW_PROMPT_HEAD)
   await patchRuntime($, r => ({ ...r, phase, reviewSuggested: null, reviewsRequested: isReview ? 1 : 0 }))
   const project = await read($, projectAtom)
@@ -595,6 +638,7 @@ async function closePhase($: Engine, rt: Runtime): Promise<void> {
 async function resetTask($: Engine): Promise<void> {
   await closePhase($, await read($, runtimeAtom))
   pendingText.clear()
+  startedTurns = []
   await patchRuntime($, r => ({
     ...r,
     epoch: r.epoch + 1,
@@ -814,6 +858,7 @@ async function finishStep(
 ): Promise<void> {
   const t1 = await $.clock.now()
   const usage = res.usage ? fromUsage(res.usage) : null
+  if (plan.role === 'main' && usage) await sizeCompaction($, promptTokens(usage), res.usage?.model ?? plan.model)
   // What Claude Code itself asked for: the request's own model, or for an
   // agent the router re-modelled at spawn, the model the Agent call named.
   const agentRoute = e.agentId ? (await read($, runtimeAtom)).agents[e.agentId] : undefined
@@ -1377,7 +1422,7 @@ async function maybeAutoCompact($: Engine, turnReason: string, contextTokens: nu
     agentsRunning,
     lastAt: prefs.autoCompactSmart === 'watch' ? activity.lastWatchAt ?? null : activity.lastAutoCompactAt,
     now,
-    boundaryTokens: prefs.autoCompactBoundary,
+    boundaryTokens: boundarySize(prefs, rt.afterCompaction ?? null),
     ceilingTokens: prefs.autoCompactCeiling,
     finished,
     failingCheck,
@@ -1419,16 +1464,32 @@ async function maybeAutoCompact($: Engine, turnReason: string, contextTokens: nu
  * far less, and the new prompt is not cached yet, so the size and warmth the
  * next decision weighs start over, and the task's decision is made afresh.
  */
-async function onCompacted($: Engine, tokensAfter: number | null): Promise<void> {
-  await patchRuntime($, r => ({
-    ...r,
-    // Unknown (a /compact run as a command does not report it): what every
-    // request carries anyway plus a summary, never zero, which would make a
-    // model switch look free.
-    lastPromptTokens: tokensAfter ?? (r.basePrompt ?? 60_000) + 25_000,
-    lastMainRequestAt: null,
-    phase: r.phase ? { ...r.phase, decision: null } : r.phase,
-  }))
+async function onCompacted($: Engine, tokensAfter: number | null, counted = false): Promise<void> {
+  await patchRuntime($, r => {
+    const assumed = sizeAfter(tokensAfter, r.basePrompt, r.afterCompaction ?? null)
+    return {
+      ...r,
+      lastPromptTokens: assumed,
+      lastMainRequestAt: null,
+      sizing: { assumed, counted },
+      phase: r.phase ? { ...r.phase, decision: null } : r.phase,
+    }
+  })
+}
+
+/** What earlier compactions really left (a running average), kept across sessions. */
+const AFTER_COMPACTION = 'after-compaction'
+
+/** The first main request after a compaction: what it really carries, learned for the next one. */
+async function sizeCompaction($: Engine, observed: number, model: string): Promise<void> {
+  const { sizing, afterCompaction } = await read($, runtimeAtom)
+  if (!sizing) return
+  const learned = Math.round(afterCompaction ? (afterCompaction + observed) / 2 : observed)
+  await patchRuntime($, r => ({ ...r, sizing: null, afterCompaction: learned }))
+  await $.store.set(AFTER_COMPACTION, learned)
+  if (!sizing.counted) return
+  const prefs = await priced($, await getPrefs($))
+  await update($, ledgerAtom, l => (l.compaction ? { ...l, compaction: compactionSized(l.compaction, { assumed: sizing.assumed, observed, model, prefs }) } : l))
 }
 
 /** A compaction this process scheduled or started and has not finished: one at a time, and the band says so. */
@@ -1473,7 +1534,7 @@ async function compactNow($: Engine, automatic = false): Promise<CompactOutcome>
   // What the conversation was before, for the estimate of what compacting saves.
   // Only the router's own choice counts: one asked for by button or command was the person's.
   const before = await read($, runtimeAtom)
-  const counted = async (after: number | null) => {
+  const counted = async () => {
     if (!automatic) return
     const rt = await read($, runtimeAtom)
     const prefs = await priced($, await getPrefs($))
@@ -1481,7 +1542,7 @@ async function compactNow($: Engine, automatic = false): Promise<CompactOutcome>
       ...l,
       compaction: compactionDone(l.compaction ?? emptyCompaction(), {
         pre: before.lastPromptTokens,
-        post: after ?? rt.lastPromptTokens,
+        post: rt.lastPromptTokens,
         base: rt.basePrompt ?? 17_000,
         model: before.observedModel ?? before.sessionModel,
         prefs,
@@ -1502,14 +1563,14 @@ async function compactNow($: Engine, automatic = false): Promise<CompactOutcome>
       const out = (r.viaCommand.text ?? '').replace(/\s+/g, ' ').trim()
       if (compactCommandFailed(out)) return { ok: false, text: `/compact said: ${out.slice(0, 200).replace(/[.\s]+$/, '')}`, instructions }
       await patchActivity($, a => ({ ...a, compactions: a.compactions + 1 }))
-      await onCompacted($, null)
-      await counted(null)
+      await onCompacted($, null, automatic)
+      await counted()
       return { ok: true, text: 'Conversation compacted (through /compact), with the current task kept in focus.', instructions }
     }
     if ('skip' in r && r.skip !== undefined) return { ok: false, text: `skipped: ${r.skip}`, instructions }
     await patchActivity($, a => ({ ...a, compactions: a.compactions + 1 }))
-    await onCompacted($, r.tokensAfter ?? null)
-    await counted(r.tokensAfter ?? null)
+    await onCompacted($, r.tokensAfter ?? null, automatic)
+    await counted()
     const sizes = r.tokensBefore && r.tokensAfter ? ` (${Math.round(r.tokensBefore / 1000)}k → ${Math.round(r.tokensAfter / 1000)}k tokens)` : ''
     return { ok: true, text: `Conversation compacted${sizes}, with the current task kept in focus.`, instructions }
   } catch (err) {
@@ -1647,7 +1708,7 @@ async function runCommand($: Engine, args: string): Promise<string> {
     case 'autocompact-report': {
       const p = await getPrefs($)
       const mode = p.autoCompactSmart === 'on' ? 'on' : p.autoCompactSmart === 'watch' ? 'watching' : 'off'
-      const head = `Smart auto-compact: ${mode} · when work is finished from ${Math.round(p.autoCompactBoundary / 1000)}k tokens · mid-task past ${Math.round(p.autoCompactCeiling / 1000)}k${p.autoCompactTokens !== null && p.autoCompactSmart !== 'on' ? ` · plain threshold ${Math.round(p.autoCompactTokens / 1000)}k in charge` : ''}`
+      const head = `Smart auto-compact: ${mode} · when work is finished from ${Math.round(boundarySize(p, (await read($, runtimeAtom)).afterCompaction ?? null) / 1000)}k tokens · mid-task past ${Math.round(p.autoCompactCeiling / 1000)}k${p.autoCompactTokens !== null && p.autoCompactSmart !== 'on' ? ` · plain threshold ${Math.round(p.autoCompactTokens / 1000)}k in charge` : ''}`
       return [head, ...watchReport(await loadWatchLog($)).map(l => `  ${l}`), p.autoCompactSmart === 'watch' ? '  /quality-router autocompact smart switches to it.' : ''].filter(Boolean).join('\n')
     }
     case 'savings':
@@ -1755,6 +1816,7 @@ export const register: Register = on => {
   // engine meant it; content already streamed is never sent twice.
   on('turn.step', async function* ($, e, next) {
     let plan = passThrough(e)
+    await safe(() => settleTask($, e))
     try {
       plan = await prepareStep($, e, next.signal)
     } catch {

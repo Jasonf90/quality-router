@@ -19,6 +19,7 @@ import type {
   Validation,
 } from '../types'
 import { allTokens, compact } from './accounting'
+import { boundarySize } from './advisor'
 import { checkStatus, verdict } from './escalation'
 import { formatSpan, formatWhen, isWeekly, kindLabel, limitLine, project, type Projection } from './limits'
 import { CACHE_AWARE_LABEL, ESTIMATE_CAVEATS, ESTIMATE_LABEL, type SameVolume, sameVolumeEstimate, usd } from './savings'
@@ -186,12 +187,13 @@ export function statusText(s: Snapshot, engineWindow: number | null = null): str
   }
   const onlyOn = s.prefs.state === 'on' ? '' : ' (runs only while routing is ON)'
   const k = (n: number) => `${Math.round(n / 1000)}k`
+  const boundary = boundarySize(s.prefs, s.rt.afterCompaction ?? null)
   if (engineWindow) lines.push(`  Claude Code compacts on its own (mid-turn too) near ${k(engineWindow)}${engineWindow >= 900_000 ? ': CLAUDE_CODE_AUTO_COMPACT_WINDOW=450000 would cap long turns at about 417k' : ''}`)
   if (s.prefs.autoCompactSmart === 'on') {
-    lines.push(`  auto-compact: smart, when work is finished from ${k(s.prefs.autoCompactBoundary)} tokens, mid-task past ${k(s.prefs.autoCompactCeiling)}${onlyOn}`)
+    lines.push(`  auto-compact: smart, when work is finished from ${k(boundary)} tokens, mid-task past ${k(s.prefs.autoCompactCeiling)}${onlyOn}`)
   } else {
     if (s.prefs.autoCompactTokens !== null) lines.push(`  auto-compact at ${k(s.prefs.autoCompactTokens)} tokens${onlyOn}`)
-    if (s.prefs.autoCompactSmart === 'watch') lines.push(`  smart auto-compact watching (would compact when work is finished from ${k(s.prefs.autoCompactBoundary)}, mid-task past ${k(s.prefs.autoCompactCeiling)}): /quality-router autocompact report`)
+    if (s.prefs.autoCompactSmart === 'watch') lines.push(`  smart auto-compact watching (would compact when work is finished from ${k(boundary)}, mid-task past ${k(s.prefs.autoCompactCeiling)}): /quality-router autocompact report`)
   }
   const floor = s.prefs.floor ? `floor ${s.prefs.floor}` : 'no floor'
   const o = s.prefs.override

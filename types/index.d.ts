@@ -267,6 +267,10 @@ export type Runtime = {
   turnCommitted?: boolean
   /** The smallest main-loop prompt seen this session: what every request carries (system prompt, tools) before any conversation. */
   basePrompt?: number
+  /** What the first request after a compaction really carries (a running average, kept across sessions). Null until one was seen. */
+  afterCompaction?: number | null
+  /** A compaction just ran: the size assumed for the next request, which shows the real one. `counted`: it was the router's own. */
+  sizing?: { assumed: number; counted: boolean } | null
   /**
    * What the work Claude's last answer proposed demands, when that is high
    * risk or design work (policy.answerDemands). Only this verdict is kept,

@@ -1,11 +1,11 @@
 import { describe, expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 
-import { AUTO_COMPACT_COOLDOWN_MS, autoCompactDue, smartCompactDue, watchReport } from '../hooks/advisor'
+import { AUTO_COMPACT_COOLDOWN_MS, autoCompactDue, boundarySize, smartCompactDue, watchReport } from '../hooks/advisor'
 import { parseCommand } from '../hooks/commands'
-import { compactCommandFailed, compactInstructions, needsCompactCommand } from '../hooks/core'
+import { compactCommandFailed, compactInstructions, needsCompactCommand, sizeAfter } from '../hooks/core'
 import { analyzePrompt } from '../hooks/policy'
-import { compactionDone, compactionNet, compactionReset, compactionStep, emptyCompaction } from '../hooks/savings'
+import { compactionDone, compactionNet, compactionReset, compactionSized, compactionStep, emptyCompaction } from '../hooks/savings'
 import { normalizePrefs } from '../hooks/settings'
 import { BAND_PROPS, SLOW, SPAWN, bash, cmd, edit, install, start, step, tool, turn } from './harness'
 
@@ -209,6 +209,27 @@ describe('smart auto-compact (pure)', () => {
     expect(run('autocompact 250k', run('autocompact smart')).autoCompactSmart).toBe('off')
     expect(run('autocompact off', run('autocompact smart'))).toMatchObject({ autoCompactSmart: 'off', autoCompactTokens: null })
     expect(parseCommand('autocompact boundary lots').kind).toBe('error')
+  })
+
+  test('the default boundary moves up with what a compaction really leaves; a size the person set does not', () => {
+    const p = normalizePrefs({ autoCompactSmart: 'on' })
+    expect(boundarySize(p, null)).toBe(150_000)
+    expect(boundarySize(p, 45_000)).toBe(150_000)
+    expect(boundarySize(p, 121_000)).toBe(210_000)
+    // Never past the ceiling.
+    expect(boundarySize(p, 380_000)).toBe(400_000)
+    expect(boundarySize(normalizePrefs({ autoCompactBoundary: 180_000 }), 121_000)).toBe(180_000)
+  })
+
+  test('the size after a compaction: never the bare conversation Claude Code reports, nor below what earlier ones left', () => {
+    // Reported 40k, but every request also carries 95k of system prompt, tools and skills.
+    expect(sizeAfter(40_000, 95_000, null)).toBe(135_000)
+    expect(sizeAfter(40_000, 17_000, null)).toBe(40_000)
+    expect(sizeAfter(40_000, undefined, null)).toBe(40_000)
+    expect(sizeAfter(null, 95_000, null)).toBe(120_000)
+    expect(sizeAfter(null, undefined, null)).toBe(85_000)
+    expect(sizeAfter(40_000, 95_000, 118_000)).toBe(118_000)
+    expect(sizeAfter(160_000, 95_000, 118_000)).toBe(160_000)
   })
 
   test('the watch report counts what smart would have done and what the plain threshold did', () => {
@@ -438,6 +459,62 @@ describe("what the router's compactions save (estimate)", () => {
     expect(unpriced).toMatchObject({ count: 1, unpriced: 1, offset: 0, costUsd: 0 })
     expect(compactionNet(unpriced)).toBe(null)
     expect(compactionNet(undefined)).toBe(null)
+  })
+
+  test('the first request after it shows the real size: the cost and the saving are corrected', () => {
+    const c = compactionDone(emptyCompaction(), { pre: 400_000, post: 40_000, base: 17_000, model: opus, prefs })
+    // 80k more to cache than assumed, at 5 per million, and that much less saved per request.
+    const sized = compactionSized(c, { assumed: 40_000, observed: 120_000, model: opus, prefs })
+    near(sized.costUsd, 0.74 + 0.4)
+    expect(sized.offset).toBe(280_000)
+    expect(compactionSized(compactionReset(c), { assumed: 40_000, observed: 120_000, model: opus, prefs }).costUsd).toBe(c.costUsd)
+  })
+
+  test('in the session: the real size is learned, kept for later sessions, and moves the boundary', SLOW, async ($, on) => {
+    const w = install(on)
+    const carries = (tokens: number) => {
+      w.stepUsage = { input_tokens: 0, output_tokens: 1000, cache_read_input_tokens: tokens, cache_creation_input_tokens: 0 }
+      w.context = { tokens, window: 1_000_000, percent: tokens / 10_000 }
+    }
+    const committed = async (id: string) => {
+      await $.turn.start({ text: 'Add a settings screen with a dark mode toggle', turnId: id })
+      await step($, { turnId: id })
+      await bash($, w, 'git commit -am "Settings screen"', { text: '[main abc123] Settings screen' })
+      await $.turn.complete({ answer: 'committed', durationMs: 1, isAborted: false, turnId: id, reason: 'answer' } as never)
+      await w.clock.advance(2000)
+    }
+    await start($)
+    await cmd($, 'on')
+    await cmd($, 'autocompact smart')
+    carries(170_000)
+    await committed('t1')
+    expect(w.compactions.length).toBe(1)
+    // The next request carries 120k: finished work is now compacted from 210k, not 150k.
+    carries(120_000)
+    await committed('t2')
+    expect(w.store.get('after-compaction')).toBe(120_000)
+    expect(await cmd($, 'autocompact report')).toContain('from 210k tokens')
+    expect(await cmd($, 'status')).toContain('when work is finished from 210k tokens')
+    await w.clock.advance(11 * 60_000)
+    carries(170_000)
+    await committed('t3')
+    expect(w.compactions.length).toBe(1)
+    carries(215_000)
+    await committed('t4')
+    expect(w.compactions.length).toBe(2)
+  })
+
+  test("after Claude Code's own compaction a cheaper model is weighed against the real size, not the reported one", SLOW, async ($, on) => {
+    const w = install(on, { store: { 'after-compaction': 130_000 } })
+    w.tokensAfter = 4_000
+    w.stepUsage = { input_tokens: 0, output_tokens: 1000, cache_read_input_tokens: 380_000, cache_creation_input_tokens: 0 }
+    await start($)
+    await cmd($, 'on')
+    await turn($, 'Update the OAuth refresh token handling', 't1', 2)
+    await turn($, 'Add a sort button to the orders list', 't2')
+    await $.session.compact({ trigger: 'auto', messages: [{ role: 'user', text: 'earlier work', toolUses: [] }] } as never)
+    await step($, { turnId: 't2', index: 1 })
+    expect(w.sent[w.sent.length - 1]?.model).toBe('claude-opus-5-5')
   })
 
   test("in the session: an automatic compaction is counted in the report and the band; one you ask for is not", SLOW, async ($, on) => {

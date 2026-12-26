@@ -6,9 +6,10 @@
 // is labelled as an estimate. Nothing here acts: the band offers a button,
 // and the person decides.
 
-import type { Recommendation, RouterMode, RouterState } from '../types'
+import type { Prefs, Recommendation, RouterMode, RouterState } from '../types'
 import { compact } from './accounting'
 import { formatWhen, type Projection } from './limits'
+import { DEFAULT_PREFS } from './settings'
 
 export type AdviceInput = {
   state: RouterState
@@ -17,6 +18,8 @@ export type AdviceInput = {
   contextPercent: number | null
   /** Prompt tokens of the last main request: what each request currently re-sends. */
   promptTokens: number
+  /** The size smart auto-compact would compact finished work from (boundarySize); LIMITS.compactBetweenPhases when not given. */
+  compactFrom?: number
   isWorking: boolean
   /** Time since the last model request ended; null when none has run. */
   idleMs: number | null
@@ -72,7 +75,7 @@ export function recommend(i: AdviceInput): Recommendation[] {
 
   // Between plan phases on a large context: the cheapest moment to compact,
   // and compaction keeps the plan the next phase depends on.
-  if (!i.isWorking && i.promptTokens >= LIMITS.compactBetweenPhases && (i.planPrompt || i.tasksDone || i.phaseVerdict === 'verified')) {
+  if (!i.isWorking && i.promptTokens >= (i.compactFrom ?? LIMITS.compactBetweenPhases) && (i.planPrompt || i.tasksDone || i.phaseVerdict === 'verified')) {
     out.push({
       id: 'compact-before-next-phase',
       severity: i.promptTokens >= LIMITS.hugePrompt ? 'urgent' : 'warn',
@@ -257,6 +260,23 @@ export function smartCompactDue(i: {
   if (i.promptTokens >= i.ceilingTokens) return 'ceiling'
   if (i.promptTokens >= i.boundaryTokens && i.finished && !i.failingCheck) return 'boundary'
   return null
+}
+
+/** How far past what a compaction leaves the conversation must grow before compacting finished work pays for itself. */
+const BOUNDARY_ROOM = 90_000
+
+/**
+ * The size finished work is compacted from. The default assumes a compaction
+ * leaves a small prompt; with many tools and skills each request carries far
+ * more, and compacting again soon after costs more than it saves. So once a
+ * compaction's real result is known (`afterCompaction`), the default moves up
+ * to that plus room to pay for itself, never past the ceiling. A size the
+ * person set is used as it is.
+ */
+export function boundarySize(prefs: Pick<Prefs, 'autoCompactBoundary' | 'autoCompactCeiling'>, afterCompaction: number | null): number {
+  if (prefs.autoCompactBoundary !== DEFAULT_PREFS.autoCompactBoundary || afterCompaction === null) return prefs.autoCompactBoundary
+  const pays = Math.round((afterCompaction + BOUNDARY_ROOM) / 5000) * 5000
+  return Math.min(prefs.autoCompactCeiling, Math.max(prefs.autoCompactBoundary, pays))
 }
 
 /** What watching smart auto-compact has shown so far, in a few lines. */

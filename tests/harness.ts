@@ -33,6 +33,8 @@ export type World = {
   sessionId: string
   context: { tokens?: number; window: number; percent?: number }
   compactions: (string | undefined)[]
+  /** The size Claude Code reports a compaction left; absent when it reports none. */
+  tokensAfter?: number
   /** When set, Claude Code refuses a compaction with this message (as it does from inside a command). */
   compactRefusal: string | null
   /** No prompt box to type into (the desktop app): prompt.fill is refused with no_composer. */
@@ -123,7 +125,7 @@ export function install(on: On, opts: { store?: Record<string, unknown>; now?: n
   on('session.compact', (_$, e) => {
     if (w.compactRefusal !== null) throw new Error(w.compactRefusal)
     w.compactions.push(e.instructions)
-    return { messages: [{ role: 'user', text: 'Summary of the conversation so far.', toolUses: [] }] }
+    return { messages: [{ role: 'user', text: 'Summary of the conversation so far.', toolUses: [] }], ...(w.tokensAfter ? { tokensAfter: w.tokensAfter } : {}) }
   })
   on('prompt.fill', (_$, e) => {
     if (w.noComposer) return { isFilled: false, refusal: 'no_composer' }

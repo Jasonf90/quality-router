@@ -460,6 +460,18 @@ export function compactionDone(c: CompactionSavings, i: { pre: number; post: num
 }
 
 /**
+ * The first request after a router compaction shows its real size, where only
+ * an assumed one was known: the caching cost and the offset are corrected.
+ */
+export function compactionSized(c: CompactionSavings, i: { assumed: number; observed: number; model: string | null; prefs: Prefs }): CompactionSavings {
+  const found = i.model ? findPrice(i.model, i.prefs.pricing) : null
+  if (!found || c.offset <= 0) return c
+  const row = rowFor(found.price, i.observed)
+  const write = cacheTtlOf(i.prefs) === '1h' ? row.cacheWrite1h : row.cacheWrite5m
+  return { ...c, costUsd: Math.max(0, c.costUsd + ((i.observed - i.assumed) * write) / 1_000_000), offset: Math.max(0, c.offset + i.assumed - i.observed) }
+}
+
+/**
  * A main-conversation request after a router compaction: the cache reads it
  * avoided. Without the compaction it would carry `offset` more tokens, unless
  * that took it past `point`, where Claude Code would have compacted on its own;

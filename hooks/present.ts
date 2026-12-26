@@ -6,7 +6,7 @@ import type { Activity, AgentActivity, AgentStats, Recommendation, SavingsEntry,
 import { allTokens, compact } from './accounting'
 import { agentSummary, listStartedAt, MAIN, phaseAgents, progress, taskList } from './activity'
 import { type Estimate, agentEstimate, duration, etaText, overallAgentEta, taskEstimate } from './eta'
-import { recommend } from './advisor'
+import { LIMITS, boundarySize, recommend } from './advisor'
 import { verdict } from './escalation'
 import { formatWhen, isWeekly, kindLabel, type Projection } from './limits'
 import { cacheAwareHeadline, compactionNet, lifetime, tierShare } from './savings'
@@ -280,6 +280,7 @@ export function recommendations(v: View): Recommendation[] {
     contextPercent: v.activity.context?.percent ?? null,
     contextWindow: v.activity.context?.window ?? null,
     promptTokens: v.activity.context?.tokens ?? rt.lastPromptTokens,
+    compactFrom: Math.max(LIMITS.compactBetweenPhases, boundarySize(v.prefs, rt.afterCompaction ?? null)),
     isWorking: v.isWorking,
     idleMs: (v.rt.lastMainRequestAt ?? v.activity.lastRequestAt) === null ? null : v.now - ((v.rt.lastMainRequestAt ?? v.activity.lastRequestAt) as number),
     cacheTtlMs: cacheTtlOf(v.prefs) === '1h' ? 3_600_000 : 300_000,

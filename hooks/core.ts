@@ -336,6 +336,43 @@ export function phaseOutcome(phase: Phase, v: Validation, rt: Runtime): PhaseOut
   }
 }
 
+/**
+ * How large the prompt is taken to be right after a compaction. Claude Code
+ * reports the conversation alone (or nothing, for a /compact run as a command)
+ * while each request also carries the system prompt, tools and skills. Too
+ * small a size would make a model switch look nearly free, so this is never
+ * below what earlier compactions really left.
+ */
+export function sizeAfter(reported: number | null, basePrompt: number | undefined, learned: number | null): number {
+  if (learned !== null) return Math.max(learned, reported ?? 0)
+  if (reported === null) return (basePrompt ?? 60_000) + 25_000
+  return basePrompt !== undefined && reported < basePrompt ? basePrompt + reported : reported
+}
+
+/** A turn that started, and what the main task was before it. */
+export type StartedTurn<T> = { turnId: string; before: T }
+
+/**
+ * Whose turn a request belongs to. `turn.start` does not say whether the main
+ * loop or a subagent is starting, but each request does. A turn that turns out
+ * to be a subagent's, or that started while the main turn was still making
+ * requests, must not have touched the main task: `undo` is the state to put
+ * back (null: nothing to undo).
+ */
+export function settleTurns<T>(started: readonly StartedTurn<T>[], mainTurn: string | null, e: { turnId: string; agentId?: string }): { started: StartedTurn<T>[]; mainTurn: string | null; undo: T | null } {
+  const at = started.findIndex(s => s.turnId === e.turnId)
+  if (e.agentId) {
+    if (at < 0) return { started: [...started], mainTurn, undo: null }
+    const before = (started[at] as StartedTurn<T>).before
+    const rest = started.filter((_, i) => i !== at)
+    // A turn that started after it stands: what came before that one is now what came before the subagent.
+    if (at < rest.length) return { started: rest.map((s, i) => (i === at ? { ...s, before } : s)), mainTurn, undo: null }
+    return { started: rest, mainTurn, undo: before }
+  }
+  const later = at >= 0 ? started.slice(at + 1) : e.turnId === mainTurn ? started : []
+  return { started: [], mainTurn: e.turnId, undo: later[0]?.before ?? null }
+}
+
 export function checkOutcome(v: Validation, rt: Runtime): ExperimentArm['outcome'] {
   const kinds = v.required.length > 0 ? v.required : (Object.keys(v.checks) as CheckKind[])
   const outcome = { passed: 0, failed: 0, notRun: 0 }

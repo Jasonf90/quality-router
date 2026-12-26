@@ -164,9 +164,24 @@ export function resumeTask(detour: Analysis, held: Analysis, mode: RouterMode): 
   return more ? strongerAnalysis(detour, held, mode) : detour
 }
 
+/** A background task or a subagent handing back its result: Claude Code's own note, not a prompt. */
+const REPORTS_BACK = /^<(task-notification|agent-message)\b/i
+
+const PEER_MESSAGE = /^(?:another claude session sent a message:\s*)?<cross-session-message\b[^>]*>([\s\S]*?)(?:<\/cross-session-message>|$)/i
+
+/**
+ * The words of a message another Claude session sent, without the note Claude
+ * Code wraps around it (its talk of permissions and settings is not the
+ * work). Null for any other prompt.
+ */
+export function peerMessage(text: string): string | null {
+  return PEER_MESSAGE.exec(text.trim())?.[1]?.trim() ?? null
+}
+
 /**
  * A prompt that carries on the task in hand: a bare continuation ("yes", "go
- * on"), a background task reporting back, or a short reply that points at the
+ * on"), a background task or subagent reporting back, a message from another
+ * Claude session (it arrives in the middle of this one's work), or a short reply that points at the
  * current work ("ok implement it", "the test still fails, try a different
  * approach"). It keeps the task's risk, tier and escalations instead of being
  * judged as new work from its few words, and a reply that reports the bug is
@@ -176,7 +191,7 @@ export function resumeTask(detour: Analysis, held: Analysis, mode: RouterMode): 
 export function isFollowUp(text: string, a: Analysis): boolean {
   if (isContinuation(text)) return true
   const t = plain(text.trim())
-  if (t.startsWith('<task-notification')) return true
+  if (REPORTS_BACK.test(t) || peerMessage(t) !== null) return true
   if (t.length > 200) return false
   if (a.risk === 'high' || a.category === 'architecture') return false
   if ((t.match(FILE_REF) ?? []).length > 0) return false
@@ -217,11 +232,12 @@ export function raisesTask(a: Analysis, b: Analysis, mode: RouterMode): boolean 
 /**
  * Whether a follow-up's own words ask more of the task than it has. A reply
  * the rules cannot read ("ok thanks") raises nothing; a question about work
- * under way ("build finished?") never runs below what it would as new work.
+ * under way ("build finished?") or another session's message never runs below
+ * what it would as new work.
  */
 export function followUpRaises(task: Analysis, text: string, asked: Analysis, mode: RouterMode): boolean {
   if (raisesTask(task, asked, mode)) return true
-  return isStatusCheck(text) && tierRank(applyMode(asked, mode).tier) > tierRank(applyMode(task, mode).tier)
+  return (isStatusCheck(text) || peerMessage(text) !== null) && tierRank(applyMode(asked, mode).tier) > tierRank(applyMode(task, mode).tier)
 }
 
 /** A reply that sets the proposed work going, not one that asks about it. */
@@ -234,7 +250,7 @@ const EXECUTES = /\b(start\w*|begin|implement\w*|build|do|work(ing)?|execute|pro
  */
 export function isExecution(text: string): boolean {
   const t = plain(text.trim())
-  if (t.length === 0 || t.startsWith('<task-notification')) return false
+  if (t.length === 0 || REPORTS_BACK.test(t) || peerMessage(t) !== null) return false
   if (isContinuation(t)) return true
   return EXECUTES.test(t) && !/^(what|why|how|which|when|where|who|is|are|does|did|can|could|should)\b/.test(t)
 }

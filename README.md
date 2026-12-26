@@ -168,10 +168,11 @@ Honesty rules:
 *Plain:* `/quality-router autocompact 300k` compacts a moment after a turn ends at or above that size, wherever the task is.
 
 *Smart:* `/quality-router autocompact smart` picks the moment instead:
-- **When the work is finished:** a commit succeeded during the reply, or the checks pass against the current code, or the task list is complete; and no check is failing. Then, once the conversation is past **150k** tokens, it compacts: little is lost, and the next task starts small.
+- **When the work is finished:** a commit succeeded during the reply, or the checks pass against the current code, or the task list is complete; and no check is failing. Then, once the conversation is past **150k** tokens, it compacts: little is lost, and the next task starts small. From 0.14.0 that size adapts. The router learns what a compaction really leaves (the first request after it), and once every request carries a lot anyway (many tools, skills and connectors), it waits until the conversation is about 90k past that, so a compaction has room to pay for itself. After compactions that leave 120k, finished work is compacted from 210k. A size you set yourself with `autocompact boundary` is used as it is (150k is the default, so setting exactly that counts as not set).
 - **Mid-task only past 400k:** a long task is still trimmed, but a task in progress is otherwise left alone, because a summary written mid-task can drop the error messages and the fixes already tried.
 - On four recorded sessions, this compacted mid-work far less often than a plain 300k rule (1–5 times against 3–13) and saved 39–56% against 36–46%. Those figures assume every summary keeps what the next step needs; they measure cost and timing, not summary quality.
-- In use (Oct 12–14, two busy sessions, 39 smart compactions): together they cost about $15 and saved about $113 over the requests that followed (list prices), each one paying for itself several times over except one made just before a session went quiet, and no reply after any of them suggested lost context.
+- In use (Oct 12–14, two busy sessions, 39 smart compactions): together they cost about $15 and saved about $113 over the requests that followed (list prices), each one paying for itself several times over except one made just before a session went quiet, and no reply after any of them suggested lost context. That figure used the smaller size Claude Code reports after a compaction, so it is on the generous side.
+- Later (Nov 22 – Dec 25), with about 90k tokens of tools and skills in every request, compacting from 150k no longer paid: an estimated $200–220 spent against about $160 saved. Replaying those sessions, 200–250k came out cheapest, by under 1%: that is why the size now adapts.
 - Compaction can only run when Claude stops and waits for you. One long, unbroken stretch of work (a single prompt that runs for half an hour) cannot be compacted by the router until it ends. **Claude Code's own compaction can run mid-turn**, but by default only near the 1M limit. Lower it in the `env` block of `~/.claude/settings.json`:
 
   ```json
@@ -203,7 +204,7 @@ The instructions are built from the router's verdict on the task (its kind and r
 
 Why these: in two weeks of recorded sessions, no correction from you followed any of 222 compactions, but most happened with a build, test run or monitor still going in the background. After about one in twelve of those the same one was started again with nothing changed, and a push script was re-run once.
 
-Recorded sessions show what compaction saves (29–52% at 300k), but not whether a summary dropped something that mattered: that is what watching is for.
+Recorded sessions show what compaction saves (29–52% at 300k when little else is carried; far less when every request starts at 90k), but not whether a summary dropped something that mattered: that is what watching is for.
 
 **How compaction runs.** A compaction takes a minute or two on a large conversation. **Compact now**, `/quality-router compact` and auto-compact all say at once that they started, show *Compacting…* in the band, and send a notification when it finishes or fails, with Claude Code's reason. In the terminal the router compacts directly. In the desktop app (an SDK session) Claude Code allows compaction only through the `/compact` command, so the router runs `/compact` for you with the same focus instructions; it appears in the transcript like a typed `/compact`.
 
@@ -222,7 +223,7 @@ The band's buttons and the commands both go through the same setter, and prefere
 | `savings` · `tips` · `compact` | Savings summary, recommendations, compact now (focused on the current task) |
 | `band full\|compact\|off` | Size of the band above the prompt |
 | `autocompact <tokens>\|off` | Compact automatically when a turn ends this large, e.g. `300k`. Off by default. |
-| `autocompact smart\|watch\|report` | Compact at finished tasks (from 150k) and mid-task only past 400k; or watch when it would, first; or list what watching saw |
+| `autocompact smart\|watch\|report` | Compact at finished tasks (from 150k, or later when compacting leaves a large prompt) and mid-task only past 400k; or watch when it would, first; or list what watching saw |
 | `autocompact boundary\|ceiling <tokens>` | Smart auto-compact's sizes |
 | `mode quality-first\|balanced\|economy` | How willing the router is to go cheap (safety floors apply in every mode). The band and pane mode button cycles the same three. |
 | `model auto\|cheap\|middle\|strong\|<model-id>` | Manual override. `auto` hands selection back to the router. |
@@ -266,8 +267,10 @@ The command is registered as `immediate`, so `/quality-router off` works mid-tur
 
 These are checked by their own tests (`escalation.test.ts`, `policy.test.ts`):
 
-- **Follow-ups carry the task on.** "ok implement it", "the test still fails, try a different approach", "go with option 2", "what next", "do all as recommended" and background tasks reporting back keep the task's risk, tier and escalations. A follow-up can raise the task ("…and do the same across the whole app"), never lower it. A reply that names a file, or brings its own high risk, is new work.
+- **Follow-ups carry the task on.** "ok implement it", "the test still fails, try a different approach", "go with option 2", "what next", "do all as recommended" and background tasks or subagents reporting back keep the task's risk, tier and escalations. A follow-up can raise the task ("…and do the same across the whole app"), never lower it. A reply that names a file, or brings its own high risk, is new work.
 - **A question about work under way is not a new task.** "Tests still running?", "is the archive done yet", "build 22 finished?", "how is the audit going?", "how many are left?", "still going?" and "how much longer?" ask after the task in hand, so it keeps its tier and risk. Each still gets at least what it would as new work. Until 0.12.0 each started a new task judged as a plain question (middle tier), and the work that followed rode on it. In one week's sessions that was thousands of requests. Most stayed on Opus only because switching would not have paid; in one session about 600 ran on Sonnet.
+- **A subagent's prompt never becomes the main task.** In one long session, the main conversation dropped from Opus to Sonnet four times at the first compaction after a research agent had started: about 300 requests, half of them on a high-risk build. The router had taken the agent's prompt for a new task of yours. From 0.14.0, a turn that turns out to be a subagent's, or that starts while your own turn is still running, leaves your task, its checks and its risk as they were.
+- **A message from another Claude session carries the task on.** It arrives in the middle of this session's work, so it can raise the task, never lower it. It is judged by its own words, not by the note about permissions Claude Code wraps around it. Until 0.14.0 each one started a new task; of 352 such messages in a month, about 40% were rated below the strong tier.
 - **A question in the middle of work does not become the work.** "Why is the background mode needed?" or "show me the widget" is answered on its own tier, but the task it interrupts is set aside with its risk, floors and escalations. Any reply that carries on ("continue", "what's next"), or a background task reporting back, gets that task back; a new piece of work drops it. Before 0.13.0 the work that followed rode on the question. Replayed on four weeks of sessions, this and the new ways of asking after work raise the tier for about 22,000 requests and lower it for none; about 2,600 of those had run on Sonnet. In the longest stretch, after "still going?", Sonnet's checks failed 33 of 146 times and Opus's 8 of 149.
 - **Work laid out in a document is planned work.** "Follow docs/step-4-brief.md" says nothing about how hard the work is, so it runs on the strongest tier, as does a feature or function audit.
 - **Typographic apostrophes read like plain ones**, so "doesn’t work" and "What’s next" typed with smart punctuation are understood.
@@ -300,7 +303,7 @@ Switching the *main conversation* to another model throws away the prompt cache.
 - **The cache's lifetime is learned, not assumed.** Claude Code doesn't report it per request, so with `cache-ttl auto` (the default) the router watches requests after idle gaps: a large cache read after more than 5 minutes means the 1-hour cache. Until it sees repeated expiries it assumes 1 hour, the conservative choice for switching (the desktop app's sessions observed so far all used it).
 - It switches only when the saving repays the switch within the phase, with a 1.5× margin. The band then says why, e.g. `kept middle: switching pays back after ~60 requests at 602k tokens (warm cache)`.
 - **Cold cache:** staying would write the cache once; switching writes the new model's cache now *and* the old model's again on the way back. So on a cold cache the new model's whole write is still a cost, though only half of the warm case. A small cold conversation pays quickly; a large one rarely does.
-- **After a compaction** the conversation is small and uncached, so the next decision starts from the new size. When Claude Code does not report that size, the router assumes what every request carries (system prompt and tools) plus a summary, never zero, so a switch never looks free.
+- **After a compaction** the conversation is small and uncached, so the next decision starts from the new size. Claude Code reports the conversation alone, often 35–45k, while the next request really carries it plus the system prompt, tools and skills, up to 120–160k. So the router uses what earlier compactions really left, and before it has seen one, adds what every request carries. A switch never looks cheaper than it is.
 - **No price for the model** (one released after the price table was read): it falls back to the plain rule of no downgrade above 80k tokens. A price added to the defaults later joins a stored table on its own, unless you cleared that model's price.
 - **Upgrades for quality are never held.**
 
@@ -312,7 +315,7 @@ Practical upshot: on a long, warm, 500k-token conversation, the main model rarel
 
 - A short plan-step prompt says nothing about the work, so it skips the classifier, which can't see your plan.
 - It starts on the strong tier. When Claude writes the phase's task list, the router re-judges the phase from those tasks and takes the hardest one (quality-first): a risky task anywhere means the strong tier.
-- **Compaction tips use token size, not window percentage.** Between phases, once each request re-sends 150k+ tokens, the band offers **Compact now**, with instructions that keep the plan, what's done and what's next. It's urgent from 500k. Mid-phase it warns from 250k.
+- **Compaction tips use token size, not window percentage.** Between phases, once each request re-sends 150k+ tokens (or the size smart auto-compact has moved up to), the band offers **Compact now**, with instructions that keep the plan, what's done and what's next. It's urgent from 500k. Mid-phase it warns from 250k.
 - Only one compaction tip shows at a time.
 
 ### Subagents
@@ -376,7 +379,7 @@ The pane (and `/quality-router usage`) keeps three things separate:
 
 - **A. Observed token usage.** Input, output, cache read and cache write as the API reported them. Broken down by model, by main / subagent / classifier, and by escalated, fallback and review requests. Requests with no reported usage are counted as *unknown*, never as zero. Claude Code's own `/cost` figure is shown separately and labelled.
 - **B. "Estimated difference — cache-aware, same output"** (the band's figure). Request by request, what the session cost as it ran, against what it would have cost had every request stayed on the model Claude Code asked for, and (in DRY RUN) had it followed the router's proposals. Each path carries each model's prompt cache from request to request: a switch makes the new model cache the whole conversation, and coming back makes the old one cache it again, and those writes are charged to the path that made them. Output tokens are held equal. Subagents start fresh on any model, so theirs are the same volumes priced on each path. Checked against real sessions: it shows no difference on a session that was never routed, and on the Economy session it lands close to an independent re-pricing (routing cost about $19.5 more by this estimate, $19.8 by the other).
-  - The default prices come from https://platform.claude.com/docs/en/about-claude/pricing (read 2026-10-09). Each estimate names its source and date.
+  - The default prices come from https://platform.claude.com/docs/en/about-claude/pricing (read 2026-10-09; Opus 5.6, Sonnet 5.6 and Fable 5.2 added 2026-12-25). Each estimate names its source and date.
   - Haiku 5.5's higher price for prompts over 100k tokens is applied per request.
   - Cache writes are priced at the inferred lifetime (`cache-ttl auto`), or at your setting.
   - Negative differences are shown as negative: **Cost more est. $X**.

@@ -27,8 +27,22 @@ export const TIER_LABEL: Record<Tier, string> = { cheap: 'Haiku tier', middle: '
  */
 const PRICING_SOURCE = 'https://platform.claude.com/docs/en/about-claude/pricing'
 const PRICING_AS_OF = '2026-10-09'
+/** When the models released since were added. */
+const PRICING_ADDED = '2026-12-25'
 
 export const DEFAULT_PRICING: Record<string, ModelPrice> = {
+  'claude-fable-5-2': {
+    input: 8, cacheWrite5m: 10, cacheWrite1h: 16, cacheRead: 0.2, output: 40,
+    source: PRICING_SOURCE, asOf: PRICING_ADDED,
+  },
+  'claude-opus-5-6': {
+    input: 4, cacheWrite5m: 5, cacheWrite1h: 8, cacheRead: 0.2, output: 20,
+    source: PRICING_SOURCE, asOf: PRICING_ADDED,
+  },
+  'claude-sonnet-5-6': {
+    input: 2, cacheWrite5m: 2.5, cacheWrite1h: 4, cacheRead: 0.1, output: 10,
+    source: PRICING_SOURCE, asOf: PRICING_ADDED,
+  },
   'claude-opus-5-5': {
     input: 4, cacheWrite5m: 5, cacheWrite1h: 8, cacheRead: 0.2, output: 20,
     source: PRICING_SOURCE, asOf: PRICING_AS_OF,
