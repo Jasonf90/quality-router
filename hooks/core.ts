@@ -140,6 +140,11 @@ const CATEGORY_FOCUS: Partial<Record<Category, { label: string; focus: string }>
  * those the same one was started again with nothing changed; and a side effect
  * (a push) was re-run once. So the summary also keeps work still running, side
  * effects already done, and how far an interrupted step got.
+ *
+ * In a run with hundreds of compactions each summary carried the last one
+ * forward and grew from about 35k to 80k characters, so the context started
+ * bigger after every one and filled again sooner. So a summary of a summary
+ * is rewritten, not extended; what guards the work is exempt.
  */
 export function compactInstructions(analysis: Pick<Analysis, 'category' | 'risk' | 'signals'> | null, keepPlan: boolean): string {
   const kind = analysis ? CATEGORY_FOCUS[analysis.category] : undefined
@@ -152,6 +157,7 @@ export function compactInstructions(analysis: Pick<Analysis, 'category' | 'risk'
     'Keep where the work stands: changes not yet committed or not yet verified, the last checks run (each command and whether it passed), how far any step interrupted part-way had got, and the side effects already done (commits, pushes, uploads, submissions, deployments, messages sent) with their ids, so none is repeated by mistake.',
     'Keep work still running: each background command, monitor, agent or workflow not yet finished, with its id, what it does and where its output goes, so it is checked on rather than started again.',
     `Copy exact values verbatim: version and build numbers, branch names, commit hashes, ids, paths and settings.${kind ? ` ${kind.focus}` : ''}${release}${risky}`,
+    'If the conversation opens with an earlier summary, rewrite it, do not add to it: give a finished step one line with its result; replace reference detail already saved in a file with that file\'s path and what it holds; keep only the latest result of each check. Detail the remaining work needs and no file holds stays in full, as do all approvals, constraints, rejected approaches and side effects.',
     'Drop superseded detail and finished side quests.',
   ].join(' ')
 }
@@ -349,28 +355,18 @@ export function sizeAfter(reported: number | null, basePrompt: number | undefine
   return basePrompt !== undefined && reported < basePrompt ? basePrompt + reported : reported
 }
 
-/** A turn that started, and what the main task was before it. */
-export type StartedTurn<T> = { turnId: string; before: T }
+/** A turn that started, its prompt not judged yet. */
+export type WaitingTurn = { turnId: string; text: string }
 
 /**
- * Whose turn a request belongs to. `turn.start` does not say whether the main
- * loop or a subagent is starting, but each request does. A turn that turns out
- * to be a subagent's, or that started while the main turn was still making
- * requests, must not have touched the main task: `undo` is the state to put
- * back (null: nothing to undo).
+ * Whose turn a request (or a turn's end) belongs to. `turn.start` does not say
+ * whether the main loop or a subagent is starting, but each request does, so a
+ * turn's prompt waits until then: the main loop's own is handed back to be
+ * judged (`begin`), a subagent's is dropped. Anything else keeps waiting.
  */
-export function settleTurns<T>(started: readonly StartedTurn<T>[], mainTurn: string | null, e: { turnId: string; agentId?: string }): { started: StartedTurn<T>[]; mainTurn: string | null; undo: T | null } {
-  const at = started.findIndex(s => s.turnId === e.turnId)
-  if (e.agentId) {
-    if (at < 0) return { started: [...started], mainTurn, undo: null }
-    const before = (started[at] as StartedTurn<T>).before
-    const rest = started.filter((_, i) => i !== at)
-    // A turn that started after it stands: what came before that one is now what came before the subagent.
-    if (at < rest.length) return { started: rest.map((s, i) => (i === at ? { ...s, before } : s)), mainTurn, undo: null }
-    return { started: rest, mainTurn, undo: before }
-  }
-  const later = at >= 0 ? started.slice(at + 1) : e.turnId === mainTurn ? started : []
-  return { started: [], mainTurn: e.turnId, undo: later[0]?.before ?? null }
+export function claimTurn(waiting: readonly WaitingTurn[], e: { turnId: string; agentId?: string }): { waiting: WaitingTurn[]; begin: WaitingTurn | null } {
+  const own = waiting.find(t => t.turnId === e.turnId) ?? null
+  return { waiting: own ? waiting.filter(t => t !== own) : [...waiting], begin: e.agentId ? null : own }
 }
 
 export function checkOutcome(v: Validation, rt: Runtime): ExperimentArm['outcome'] {

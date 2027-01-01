@@ -76,10 +76,11 @@ import {
   PANE,
   STATE_NOTE,
   STORE,
-  type StartedTurn,
+  type WaitingTurn,
   type StepPlan,
   checkOutcome,
   codeVersions,
+  claimTurn,
   compactInstructions,
   compactCommandFailed,
   emptyArm,
@@ -93,7 +94,6 @@ import {
   planStep,
   resumeHeld,
   reviewPrompt,
-  settleTurns,
   sizeAfter,
   withScope,
   REVIEW_PROMPT_HEAD,
@@ -161,14 +161,8 @@ const SAVINGS_LOG = 'savings-log'
  */
 const pendingText = new Map<string, string>()
 
-/** What the main task's state was when a turn started, to put back if that turn was not the main loop's (core.settleTurns). In memory only. */
-type TaskState = {
-  runtime: Pick<Runtime, 'phase' | 'lastAnswer' | 'turnCommitted' | 'reviewSuggested' | 'reviewsRequested'>
-  validation: Validation
-  text: string | undefined
-}
-let startedTurns: StartedTurn<TaskState>[] = []
-let mainTurn: string | null = null
+/** Turns that started and made no request yet, with their prompt (core.claimTurn). In memory only, never stored or logged. */
+let waitingTurns: WaitingTurn[] = []
 
 /** Per main turn, the usage its requests reported, checked against the turn's own total. */
 const turnTotals = new Map<string, Tokens>()
@@ -520,8 +514,6 @@ async function onModelSwitch($: Engine, e: { to_model: string; source: string })
 /** Reads the project file and stored history into this session's state, once (again after /clear resets the state). */
 async function ensureLoaded($: Engine): Promise<void> {
   if ((await read($, runtimeAtom)).loaded) return
-  startedTurns = []
-  mainTurn = null
   const learned = Number(await $.store.get(AFTER_COMPACTION)) || null
   await patchRuntime($, r => ({ ...r, loaded: true, afterCompaction: r.afterCompaction ?? learned }))
   await loadLimits($)
@@ -544,35 +536,27 @@ async function refreshPrefs($: Engine): Promise<void> {
   }
 }
 
-async function taskState($: Engine): Promise<TaskState> {
-  const { phase, lastAnswer, turnCommitted, reviewSuggested, reviewsRequested } = await read($, runtimeAtom)
-  return {
-    runtime: { phase, lastAnswer, turnCommitted, reviewSuggested, reviewsRequested },
-    validation: await read($, validationAtom),
-    text: phase ? pendingText.get(phase.id) : undefined,
-  }
-}
-
-/** Puts the main task back when a request shows that the turn which replaced or changed it was a subagent's. */
-async function settleTask($: Engine, e: { turnId: string; agentId?: string }): Promise<void> {
-  const settled = settleTurns(startedTurns, mainTurn, e)
-  startedTurns = settled.started
-  mainTurn = settled.mainTurn
-  const was = settled.undo
-  if (!was) return
-  const phase = was.runtime.phase
-  pendingText.clear()
-  if (phase && was.text !== undefined) pendingText.set(phase.id, was.text)
-  await patchRuntime($, r => ({ ...r, ...was.runtime }))
-  await update($, validationAtom, () => was.validation)
-  if (phase) await update($, historyAtom, h => ({ ...h, phases: h.phases.filter(p => p.phaseId !== phase.id) }))
-}
-
+/**
+ * A turn begins. Its prompt is only noted here: a subagent's turn starts the
+ * same way, several at once and in the middle of the main one, and must never
+ * replace the main task.
+ */
 async function onTurnStart($: Engine, e: { text: string; turnId: string }): Promise<void> {
+  waitingTurns = [...waitingTurns, { turnId: e.turnId, text: e.text }].slice(-20)
   await refreshPrefs($)
   await ensureLedger($)
   await ensureLoaded($)
-  startedTurns = [...startedTurns, { turnId: e.turnId, before: await taskState($) }].slice(-20)
+}
+
+/** A request, or a turn ended before it made one, shows whose turn it is: the main loop's prompt is judged now. */
+async function settleTurn($: Engine, e: { turnId: string; agentId?: string }): Promise<void> {
+  const claimed = claimTurn(waitingTurns, e)
+  waitingTurns = claimed.waiting
+  if (claimed.begin) await beginTurn($, claimed.begin)
+}
+
+/** The main loop's own turn: its prompt starts a phase, or carries the current one on. */
+async function beginTurn($: Engine, e: WaitingTurn): Promise<void> {
   await patchRuntime($, r => (r.turnCommitted ? { ...r, turnCommitted: false } : r))
   const current = sessionSavings(await view($, true))
   await patchActivity($, a => ({ ...a, savingsMark: current ? { kind: current.kind, usd: current.usd } : null }))
@@ -638,7 +622,6 @@ async function closePhase($: Engine, rt: Runtime): Promise<void> {
 async function resetTask($: Engine): Promise<void> {
   await closePhase($, await read($, runtimeAtom))
   pendingText.clear()
-  startedTurns = []
   await patchRuntime($, r => ({
     ...r,
     epoch: r.epoch + 1,
@@ -1816,7 +1799,7 @@ export const register: Register = on => {
   // engine meant it; content already streamed is never sent twice.
   on('turn.step', async function* ($, e, next) {
     let plan = passThrough(e)
-    await safe(() => settleTask($, e))
+    await safe(() => settleTurn($, e))
     try {
       plan = await prepareStep($, e, next.signal)
     } catch {
@@ -1877,6 +1860,7 @@ export const register: Register = on => {
 
   on('turn.complete', async ($, e, next) => {
     const result = await next(e)
+    await safe(() => settleTurn($, e))
     await safe(() => onTurnComplete($, e))
     return result
   })

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import { settleTurns } from '../hooks/core'
+import { claimTurn } from '../hooks/core'
 import { analyzePrompt, followUpRaises, isExecution, isFollowUp, peerMessage } from '../hooks/policy'
 import { DEFAULT_PRICING, normalizePrefs } from '../hooks/settings'
 import { findPrice } from '../hooks/savings'
@@ -11,24 +11,16 @@ const OPUS = 'claude-opus-5-5'
 const TINY = { input_tokens: 100, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
 
 describe("a subagent's turn never touches the main task (pure)", () => {
-  const s = (turnId: string, before: string) => ({ turnId, before })
+  const t = (turnId: string) => ({ turnId, text: `prompt of ${turnId}` })
 
-  test("a main request keeps its own turn's task, and undoes what started while it was still running", () => {
-    expect(settleTurns([s('m1', 'none')], null, { turnId: 'm1' })).toEqual({ started: [], mainTurn: 'm1', undo: null })
-    expect(settleTurns([s('a1', 'main task'), s('a2', 'a1 task')], 'm1', { turnId: 'm1' })).toEqual({ started: [], mainTurn: 'm1', undo: 'main task' })
-    expect(settleTurns([s('m1', 'none'), s('a1', 'main task')], null, { turnId: 'm1' }).undo).toBe('main task')
-    // The next prompt: its own turn, nothing to undo.
-    expect(settleTurns([s('m2', 'main task')], 'm1', { turnId: 'm2' })).toEqual({ started: [], mainTurn: 'm2', undo: null })
-    // A turn whose start was never seen undoes nothing.
-    expect(settleTurns([s('x', 'main task')], 'm1', { turnId: 'm9' }).undo).toBe(null)
+  test("a main request claims its own turn's prompt, once, and leaves the others waiting", () => {
+    expect(claimTurn([t('a1'), t('m1'), t('a2')], { turnId: 'm1' })).toEqual({ waiting: [t('a1'), t('a2')], begin: t('m1') })
+    expect(claimTurn([t('a1')], { turnId: 'm1' })).toEqual({ waiting: [t('a1')], begin: null })
   })
 
-  test("a subagent's request undoes its own start, also when several started together", () => {
-    expect(settleTurns([s('a1', 'main task')], 'm1', { turnId: 'a1', agentId: 'x' })).toEqual({ started: [], mainTurn: 'm1', undo: 'main task' })
-    const first = settleTurns([s('a1', 'main task'), s('a2', 'a1 task')], 'm1', { turnId: 'a1', agentId: 'x' })
-    expect(first).toEqual({ started: [s('a2', 'main task')], mainTurn: 'm1', undo: null })
-    expect(settleTurns(first.started, 'm1', { turnId: 'a2', agentId: 'y' }).undo).toBe('main task')
-    expect(settleTurns([], 'm1', { turnId: 'a1', agentId: 'x' }).undo).toBe(null)
+  test("a subagent's request drops its own prompt", () => {
+    expect(claimTurn([t('a1'), t('a2')], { turnId: 'a1', agentId: 'x' })).toEqual({ waiting: [t('a2')], begin: null })
+    expect(claimTurn([], { turnId: 'a1', agentId: 'x' })).toEqual({ waiting: [], begin: null })
   })
 })
 
@@ -52,7 +44,7 @@ describe("a subagent's turn never touches the main task (mock integration)", () 
     expect(status).toContain('failed')
   })
 
-  test("an agent that has not made a request yet: the main turn's next request puts its task back", SLOW, async ($, on) => {
+  test("an agent that has not made a request yet leaves the main task alone", SLOW, async ($, on) => {
     const w = install(on)
     w.stepUsage = TINY
     await start($)
@@ -63,6 +55,43 @@ describe("a subagent's turn never touches the main task (mock integration)", () 
     await $.session.compact({ trigger: 'auto', messages: [{ role: 'user', text: 'earlier work', toolUses: [] }] } as never)
     await step($, { turnId: 'm1', index: 1 })
     expect(w.sent.map(r => r.model)).toEqual([OPUS, OPUS])
+  })
+
+  test("an agent starting at any moment of the main turn's next request leaves its task alone", SLOW, async ($, on) => {
+    const w = install(on)
+    w.stepUsage = TINY
+    await start($)
+    await cmd($, 'on')
+    await $.turn.start({ text: 'Migrate the saved orders to the new CloudKit schema', turnId: 'm1' })
+    await step($, { turnId: 'm1' })
+    let index = 1
+    // Each round the main request lands a little later in the starts of two agents.
+    for (let wait = 0; wait < 40; wait++) {
+      const begin = async (id: string) => {
+        await $.turn.start({ text: 'Find where the theme colors are defined', turnId: id })
+        await step($, { turnId: id, agentId: id })
+      }
+      const main = async () => {
+        for (let i = 0; i < wait; i++) await $.session.measure({ changed: [] } as never)
+        await step($, { turnId: 'm1', index: index++ })
+      }
+      await Promise.all([begin(`a${wait}`), begin(`b${wait}`), main()])
+      await $.session.compact({ trigger: 'auto', messages: [{ role: 'user', text: 'earlier work', toolUses: [] }] } as never)
+      await step($, { turnId: 'm1', index: index++ })
+    }
+    expect(w.sent.filter(r => !r.agentId && r.model !== OPUS)).toEqual([])
+  })
+
+  test('a prompt interrupted before its first request is still the task a "continue" carries on', SLOW, async ($, on) => {
+    const w = install(on)
+    w.stepUsage = TINY
+    await start($)
+    await cmd($, 'on')
+    await turn($, 'Find where the theme colors are defined', 'm1')
+    await $.turn.start({ text: 'Migrate the saved orders to the new CloudKit schema', turnId: 'm2' })
+    await $.turn.complete({ answer: '', durationMs: 10, isAborted: true, turnId: 'm2', reason: 'aborted' } as never)
+    await turn($, 'continue', 'm3')
+    expect(w.sent.map(r => r.model === OPUS)).toEqual([false, true])
   })
 
   test('the next prompt still starts its own task', SLOW, async ($, on) => {

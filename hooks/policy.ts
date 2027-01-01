@@ -39,6 +39,8 @@ const HIGH_RISK: Rule[] = [
   // A sync bug reaches every device a person owns, and a CloudKit schema
   // deployed to production cannot be taken back.
   { re: /\b(icloud (sync\w*|kit|key[- ]?value( store)?|containers?|backups?)|cloudkit|ck(record|share|container|database|syncengine|subscription)s?|nspersistentcloudkitcontainer|nsubiquitouskeyvaluestore|(cross|multi)[- ]device (sync\w*|continuity|data|state)|sync\w* (across|between|to|with) (the |all |other |your |my |their |our |every )*(devices|platforms)|(data|device|cloud|two[- ]way|bidirectional|offline) sync\w*|sync conflicts?|conflict resolution|production schema|deploy\w* (the )?(cloudkit |production )?schema|schema deploy\w*)\b/, signal: 'data sync' },
+  // Medical content someone may act on: a wrong dose or a missed diagnosis harms a person, and no test catches it.
+  { re: /\b(clinical(ly)?|patients|dosing|dosages?|prescri(be|bes|bed|bing|ptions?)|medications?|contraindicat\w*|drug interactions?|drugs? (and|or) treatments?|(medical|differential|determine|learn) (and \w+ )?(a |the )?diagnos(is|es)|(medical|treatment) (guidelines?|protocols?|advice))\b/, signal: 'medical guidance' },
 ]
 
 /** An auth-flavoured task that only touches presentation is not high risk. */
@@ -127,6 +129,18 @@ export function isContinuation(text: string): boolean {
 const REFERS_BACK = /^(ok(ay)?|yes|yep|yeah|sure|great|perfect|thanks|looks good|sounds good|lgtm|go ahead|please|proceed|continue|now)\b|\b(the plan|that plan|this plan|the fix|that fix|the change|those changes|these changes|the approach|that approach|the same|it still|still (fails?|failing|broken|crash\w*|doesn'?t|not|happens|wrong)|(try|do) (it |that |this )?again|instead|try (a |another |a different )|different approach|as (you|we) (said|discussed|planned|suggested|recommended|proposed)|as (recommended|suggested|planned|proposed|discussed)|implement (it|that|this|the plan|them)|do (it|that|this|them|both|all|everything)|go (ahead )?with (option|that|it|the|your|all|everything)|option \d|both of them|all of them|what('?s| is)? next|what (do|should|can) (i|we|you) do next|next steps?|keep going|carry on|your (recommendations?|suggestions?|plan))\b/
 
 /**
+ * A reply that hands the task back without naming it: a step the person did for
+ * it ("signed in", "device restarted"), the word to begin ("start"), all of what
+ * was offered ("add all", "do recommended"), or the note the app sends after an
+ * interruption ("…continue from where you left off").
+ */
+const HANDS_BACK = /^((i('ve| have)|i'm|i am) )?((now )?(signed|logged) (back )?in|(all )?done( (both|it|that|all))?)( now| again)?$|^((the|my) )?(device|phone|iphone|ipad|watch|mac|computer|simulator|app) (is |has been |was )?(now )?(restarted|rebooted|reconnected|connected|plugged in|unlocked)( now| again)?$|^(start|begin)( it)?( now)?$|^(add|include|take|use) (all|both|everything|all of (them|it|those))$|^do (the |what('s| is| you) )?recommend(ed|ations?)?$|\bcontinue (from )?where (you|we|it) (left|stopped) off$/
+
+export function isHandBack(text: string): boolean {
+  return HANDS_BACK.test(plain(text.trim()).replace(/[.!\s]+$/, ''))
+}
+
+/**
  * A question about work already under way: "tests still running?", "is the
  * archive done yet", "build 22 finished?", "how is the audit going?", "how
  * many are left?", "still going?", "how much longer?". It asks after the task in
@@ -183,7 +197,7 @@ export function peerMessage(text: string): string | null {
  * on"), a background task or subagent reporting back, a message from another
  * Claude session (it arrives in the middle of this one's work), or a short reply that points at the
  * current work ("ok implement it", "the test still fails, try a different
- * approach"). It keeps the task's risk, tier and escalations instead of being
+ * approach", "signed in"). It keeps the task's risk, tier and escalations instead of being
  * judged as new work from its few words, and a reply that reports the bug is
  * still there raises the task. A reply that names a file, or brings its own
  * high risk or design work, is new work.
@@ -195,7 +209,7 @@ export function isFollowUp(text: string, a: Analysis): boolean {
   if (t.length > 200) return false
   if (a.risk === 'high' || a.category === 'architecture') return false
   if ((t.match(FILE_REF) ?? []).length > 0) return false
-  return REFERS_BACK.test(t) || isStatusCheck(t)
+  return REFERS_BACK.test(t) || isStatusCheck(t) || isHandBack(t)
 }
 
 /**
@@ -232,16 +246,16 @@ export function raisesTask(a: Analysis, b: Analysis, mode: RouterMode): boolean 
 /**
  * Whether a follow-up's own words ask more of the task than it has. A reply
  * the rules cannot read ("ok thanks") raises nothing; a question about work
- * under way ("build finished?") or another session's message never runs below
- * what it would as new work.
+ * under way ("build finished?"), a reply that hands the task back ("signed
+ * in") or another session's message never runs below what it would as new work.
  */
 export function followUpRaises(task: Analysis, text: string, asked: Analysis, mode: RouterMode): boolean {
   if (raisesTask(task, asked, mode)) return true
-  return (isStatusCheck(text) || peerMessage(text) !== null) && tierRank(applyMode(asked, mode).tier) > tierRank(applyMode(task, mode).tier)
+  return (isStatusCheck(text) || isHandBack(text) || peerMessage(text) !== null) && tierRank(applyMode(asked, mode).tier) > tierRank(applyMode(task, mode).tier)
 }
 
 /** A reply that sets the proposed work going, not one that asks about it. */
-const EXECUTES = /\b(start\w*|begin|implement\w*|build|do|work(ing)?|execute|proceed|go ahead|continue|carry on|keep going|apply|finish|complete|ship|fix|set (it |them |that )?up|make (it|that|them|those|these|the changes?))\b/
+const EXECUTES = /^(add|include|take|use) (all|both|everything)\b|\b(start\w*|begin|implement\w*|build|do|work(ing)?|execute|proceed|go ahead|continue|carry on|keep going|apply|finish|complete|ship|fix|set (it |them |that )?up|make (it|that|them|those|these|the changes?))\b/
 
 /**
  * Whether a follow-up sets in motion the work Claude's last answer proposed:

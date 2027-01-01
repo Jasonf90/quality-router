@@ -396,6 +396,16 @@ describe('what every summary is told to keep (pure)', () => {
     expect(compactInstructions(null, true)).toContain('Keep any plan in full')
   })
 
+  test('a summary of a summary is rewritten, not extended, and what guards the work stays in full', () => {
+    const t = compactInstructions(null, true)
+    for (const part of [
+      'If the conversation opens with an earlier summary, rewrite it, do not add to it',
+      'give a finished step one line with its result',
+      "with that file's path and what it holds",
+      'Detail the remaining work needs and no file holds stays in full, as do all approvals, constraints, rejected approaches and side effects',
+    ]) expect(`${part}: ${t.includes(part)}`).toBe(`${part}: true`)
+  })
+
   test('each kind of task adds what it most needs; a release and high-risk work add theirs', () => {
     const bug = compactInstructions(analyzePrompt('the settings screen crashes when I rotate the phone'), true)
     expect(bug).toStartWith('Keep the current debugging task')

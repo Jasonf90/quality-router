@@ -175,12 +175,13 @@ describe('escalation in the session (mock integration)', () => {
     await start($)
     await cmd($, 'off')
     await $.turn.start({ text: 'Fix the failing discount calculation in CartViewModel', turnId: 't1' })
+    await step($, { turnId: 't1', index: 0 })
     for (let i = 0; i < 3; i++) {
       await edit($, w, 'App/Cart/CartViewModel.swift')
       await bash($, w, 'npm test', { text: 'Exit code 1\n1 failed', isError: true })
     }
-    await step($, { turnId: 't1', index: 0 })
-    expect(w.sent[0]?.model).toBe('claude-opus-5-5')
+    await step($, { turnId: 't1', index: 1 })
+    expect(w.sent.map(r => r.model)).toEqual(['claude-opus-5-5', 'claude-opus-5-5'])
     expect(w.toasts.length).toBe(0)
     expect(await cmd($, 'status')).toContain('test ✗')
   })

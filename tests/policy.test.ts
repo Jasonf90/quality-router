@@ -2,7 +2,7 @@ import { describe, expect, test } from 'claude-code/testing'
 
 import type { Prefs } from '../types'
 import { EMPTY_RUNTIME, planStep } from '../hooks/core'
-import { analyzePrompt, analyzeSubagent, answerDemands, applyMode, decide, followUpRaises, isContinuation, isDetour, isExecution, isFollowUp, raisesTask, resumeTask } from '../hooks/policy'
+import { analyzePrompt, analyzeSubagent, answerDemands, applyMode, decide, followUpRaises, isContinuation, isDetour, isExecution, isFollowUp, raisesTask, resumeTask, strongerAnalysis } from '../hooks/policy'
 import { DEFAULT_PREFS, normalizePrefs } from '../hooks/settings'
 
 const prefs = (over: Partial<Prefs> = {}): Prefs => ({ ...DEFAULT_PREFS, ...over })
@@ -402,5 +402,49 @@ describe('learned from the sessions of Oct 24-Nov 22 (paraphrased)', () => {
     for (const t of ['only start the 7 day trial with a subscription', 'who gets the free trial?'])
       expect(`${t}: ${analyzePrompt(t).signals.includes('payments')}`).toBe(`${t}: true`)
     expect(analyzePrompt('do a trial run of the script').risk).toBe('low')
+  })
+})
+
+describe('learned from the sessions of Dec 25-Jan 1 (paraphrased)', () => {
+  const follow = (t: string) => isFollowUp(t, analyzePrompt(t))
+  const tier = (a: ReturnType<typeof analyzePrompt>) => applyMode(a, 'quality-first').tier
+
+  test('a reply that hands the task back carries it on', () => {
+    for (const t of [
+      'Signed in',
+      "I'm logged in now",
+      "I've done both",
+      'Done.',
+      'Phone rebooted',
+      'my ipad is connected',
+      'Start',
+      'Add both',
+      'Do recommended',
+      'The last reply was cut short. Please continue from where you left off.',
+    ])
+      expect(`${t}: ${follow(t)}`).toBe(`${t}: true`)
+    for (const t of ['Add all the missing icons', 'start a new project for the watch', 'use both colors in the header', 'show who is signed in', 'the app connected to the wrong server', 'done button is too small', 'pause tests until I say'])
+      expect(`${t}: ${follow(t)}`).toBe(`${t}: false`)
+  })
+
+  test('it keeps the task risk, and never runs below what it would as new work', () => {
+    const release = analyzePrompt('upload the build to TestFlight')
+    expect(followUpRaises(release, 'Signed in', analyzePrompt('Signed in'), 'quality-first')).toBe(false)
+    const typo = analyzePrompt('fix the typo in the footer')
+    expect(tier(typo)).not.toBe('strong')
+    expect(followUpRaises(typo, 'Signed in', analyzePrompt('Signed in'), 'quality-first')).toBe(true)
+    expect(tier(strongerAnalysis(typo, analyzePrompt('Signed in'), 'quality-first'))).toBe('strong')
+  })
+
+  test('taking all of what was offered sets it going', () => {
+    for (const t of ['Add all', 'add both', 'Do recommended', 'Start']) expect(`${t}: ${isExecution(t)}`).toBe(`${t}: true`)
+    for (const t of ['Signed in', 'Device restarted']) expect(`${t}: ${isExecution(t)}`).toBe(`${t}: false`)
+  })
+
+  test('medical content someone may act on is high risk', () => {
+    for (const t of ['Add a tab that helps students learn and determine a diagnosis', 'add dosing limits and taper schedules to each card', 'more detail, with recommendations for drugs and treatment', 'build a tool clinicians use with patients', 'remind me when to take my medication'])
+      expect(`${t}: ${analyzePrompt(t).risk}`).toBe(`${t}: high`)
+    for (const t of ['answer no to the medical device question', 'what is your diagnosis of this crash', 'the symptom is a blank screen', 'be patient and wait for the build'])
+      expect(`${t}: ${analyzePrompt(t).risk === 'high'}`).toBe(`${t}: false`)
   })
 })
